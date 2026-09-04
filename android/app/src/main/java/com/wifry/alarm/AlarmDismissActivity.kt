@@ -14,7 +14,7 @@ import android.widget.*
 
 /**
  * Full-screen Activity that displays over the lock screen when a network
- * state alarm is triggered. Wakes the screen and requests keyguard dismissal.
+ * state alarm is triggered. Provides DISMISS and 5-MINUTE SNOOZE controls.
  */
 class AlarmDismissActivity : Activity() {
 
@@ -39,7 +39,6 @@ class AlarmDismissActivity : Activity() {
                 WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
             )
         }
-        // Keep screen bright
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
@@ -51,45 +50,50 @@ class AlarmDismissActivity : Activity() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setBackgroundColor(if (isLost) Color.parseColor("#1a0000") else Color.parseColor("#001a00"))
-            setPadding(60, 80, 60, 80)
+            setBackgroundColor(if (isLost) Color.parseColor("#0b1329") else Color.parseColor("#052219"))
+            setPadding(40, 60, 40, 60)
         }
 
         // Icon label
         val iconText = TextView(this).apply {
             text = if (isLost) "📵" else "✅"
-            textSize = 72f
+            textSize = 64f
             gravity = Gravity.CENTER
         }
 
         // Status title
         val titleView = TextView(this).apply {
             text = alarmTitle
-            textSize = 26f
-            setTextColor(if (isLost) Color.parseColor("#FF4444") else Color.parseColor("#44FF88"))
+            textSize = 24f
+            setTextColor(if (isLost) Color.parseColor("#FF4444") else Color.parseColor("#00D2FF"))
             gravity = Gravity.CENTER
-            setPadding(0, 32, 0, 16)
+            setPadding(0, 24, 0, 12)
         }
 
         // Subtitle
         val subtitleView = TextView(this).apply {
             text = if (isLost)
-                "Your internet connection has been lost.\nTap below to dismiss."
+                "Internet connection was lost.\nTap DISMISS or SNOOZE to acknowledge."
             else
-                "Internet connection has been restored.\nTap below to dismiss."
-            textSize = 15f
-            setTextColor(Color.parseColor("#CCCCCC"))
+                "Internet connection was restored.\nTap DISMISS or SNOOZE to acknowledge."
+            textSize = 14f
+            setTextColor(Color.parseColor("#94A3B8"))
             gravity = Gravity.CENTER
-            setPadding(0, 0, 0, 48)
+            setPadding(0, 0, 0, 36)
         }
 
-        // Dismiss button
+        // Action Buttons Row
+        val btnContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+
         val dismissBtn = Button(this).apply {
-            text = "DISMISS ALARM"
-            textSize = 16f
+            text = "🔕 DISMISS"
+            textSize = 14f
             setTextColor(Color.WHITE)
-            setBackgroundColor(if (isLost) Color.parseColor("#CC2222") else Color.parseColor("#226622"))
-            setPadding(64, 32, 64, 32)
+            setBackgroundColor(if (isLost) Color.parseColor("#DC2626") else Color.parseColor("#16A34A"))
+            setPadding(36, 20, 36, 20)
         }
         dismissBtn.setOnClickListener {
             val dismissIntent = Intent(this, NetworkWatcherService::class.java).apply {
@@ -99,14 +103,36 @@ class AlarmDismissActivity : Activity() {
             finish()
         }
 
+        val snoozeBtn = Button(this).apply {
+            text = "💤 SNOOZE (5M)"
+            textSize = 14f
+            setTextColor(Color.parseColor("#F8FAFC"))
+            setBackgroundColor(Color.parseColor("#334155"))
+            setPadding(36, 20, 36, 20)
+        }
+        snoozeBtn.setOnClickListener {
+            val snoozeIntent = Intent(this, NetworkWatcherService::class.java).apply {
+                action = NetworkWatcherService.ACTION_SNOOZE
+            }
+            startService(snoozeIntent)
+            finish()
+        }
+
+        btnContainer.addView(dismissBtn)
+        val spacer = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(20, 1)
+        }
+        btnContainer.addView(spacer)
+        btnContainer.addView(snoozeBtn)
+
         root.addView(iconText)
         root.addView(titleView)
         root.addView(subtitleView)
-        root.addView(dismissBtn)
+        root.addView(btnContainer)
         setContentView(root)
     }
 
     override fun onBackPressed() {
-        // Prevent dismissing with back button — user must tap the dismiss button
+        // Prevent accidental swipe back — user must tap DISMISS or SNOOZE
     }
 }

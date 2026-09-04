@@ -292,13 +292,13 @@ const ProfileEditModal: React.FC<ModalProps> = ({ profile, visible, onSave, onCa
             ))}
           </View>
 
-          {/* TIME WINDOW */}
-          <Text style={modalStyles.label}>TIME WINDOW</Text>
+          {/* TIME WINDOW (24 Hours) */}
+          <Text style={modalStyles.label}>TIME WINDOW (24-HOUR SELECTOR)</Text>
           <View style={modalStyles.timeRow}>
             <View style={modalStyles.timePicker}>
-              <Text style={modalStyles.timeLabel}>Start Hour</Text>
+              <Text style={modalStyles.timeLabel}>Start Hour ({draft.startHour.toString().padStart(2, '0')}:00)</Text>
               <View style={modalStyles.hourRow}>
-                {[7, 8, 9, 10, 11, 12].map(h => (
+                {Array.from({ length: 24 }, (_, i) => i).map(h => (
                   <TouchableOpacity
                     key={h}
                     style={[modalStyles.hourChip, draft.startHour === h && modalStyles.hourChipActive]}
@@ -306,16 +306,16 @@ const ProfileEditModal: React.FC<ModalProps> = ({ profile, visible, onSave, onCa
                     activeOpacity={0.7}
                   >
                     <Text style={[modalStyles.hourText, draft.startHour === h && modalStyles.hourTextActive]}>
-                      {h}:00
+                      {h.toString().padStart(2, '0')}:00
                     </Text>
                   </TouchableOpacity>
                 ))}
               </View>
             </View>
             <View style={modalStyles.timePicker}>
-              <Text style={modalStyles.timeLabel}>End Hour</Text>
+              <Text style={modalStyles.timeLabel}>End Hour ({draft.endHour.toString().padStart(2, '0')}:00)</Text>
               <View style={modalStyles.hourRow}>
-                {[15, 16, 17, 18, 19, 20].map(h => (
+                {Array.from({ length: 24 }, (_, i) => i).map(h => (
                   <TouchableOpacity
                     key={h}
                     style={[modalStyles.hourChip, draft.endHour === h && modalStyles.hourChipActive]}
@@ -323,7 +323,7 @@ const ProfileEditModal: React.FC<ModalProps> = ({ profile, visible, onSave, onCa
                     activeOpacity={0.7}
                   >
                     <Text style={[modalStyles.hourText, draft.endHour === h && modalStyles.hourTextActive]}>
-                      {h}:00
+                      {h.toString().padStart(2, '0')}:00
                     </Text>
                   </TouchableOpacity>
                 ))}

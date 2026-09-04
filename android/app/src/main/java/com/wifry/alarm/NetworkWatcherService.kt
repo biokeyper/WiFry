@@ -13,6 +13,11 @@ import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Socket
 
+/**
+ * Background Network Guardian / Sentinel Service.
+ * Monitors Wi-Fi and cellular internet transitions in real-time and triggers
+ * high-priority alarms with lockscreen overlay & notification shade DISMISS / SNOOZE controls.
+ */
 class NetworkWatcherService : Service() {
 
     private lateinit var connectivityManager: ConnectivityManager
@@ -32,10 +37,20 @@ class NetworkWatcherService : Service() {
     private var soundRestoredUri: String? = null
     private var debounceDelayMs = 3500L
 
+    // Snooze & timeout handlers
+    private val snoozeRunnable = Runnable {
+        scheduleVerification(isCurrentlyConnected)
+    }
+
+    private val autoTimeoutRunnable = Runnable {
+        stopAlarmAndVibration()
+    }
+
     companion object {
         const val ACTION_START = "com.wifry.alarm.START"
         const val ACTION_STOP = "com.wifry.alarm.STOP"
         const val ACTION_DISMISS = "com.wifry.alarm.DISMISS"
+        const val ACTION_SNOOZE = "com.wifry.alarm.SNOOZE"
         const val ACTION_UPDATE_CONFIG = "com.wifry.alarm.UPDATE_CONFIG"
         const val EXTRA_LOST = "EXTRA_LOST"
         const val EXTRA_RESTORED = "EXTRA_RESTORED"
@@ -43,7 +58,9 @@ class NetworkWatcherService : Service() {
         const val EXTRA_SOUND_RESTORED = "EXTRA_SOUND_RESTORED"
         const val EXTRA_DEBOUNCE = "EXTRA_DEBOUNCE"
         private const val CHANNEL_ID = "WiFrySentinelChannel"
+        private const val CHANNEL_ID_ALARM = "WiFryAlarmChannel"
         private const val NOTIFICATION_ID = 404
+        private const val SNOOZE_DURATION_MS = 5 * 60 * 1000L // 5 minutes
     }
 
     override fun onCreate() {
@@ -71,7 +88,8 @@ class NetworkWatcherService : Service() {
                 registerNetworkListener()
             }
             ACTION_UPDATE_CONFIG -> applyConfig(intent)
-            ACTION_DISMISS -> stopAlarmAndVibration()
+            ACTION_DISMISS -> dismissAlarm()
+            ACTION_SNOOZE -> snoozeAlarm()
             ACTION_STOP -> stopWatcher()
         }
         return START_STICKY
@@ -92,7 +110,6 @@ class NetworkWatcherService : Service() {
             .build()
         networkCallback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                // Suppress captive portal false-positives (hotel/airport Wi-Fi)
                 val caps = connectivityManager.getNetworkCapabilities(network)
                 val isCaptive = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL) == true
                 if (!isCaptive) scheduleVerification(true)
@@ -105,7 +122,7 @@ class NetworkWatcherService : Service() {
     }
 
     private fun scheduleVerification(reportedState: Boolean) {
-        handler.removeCallbacksAndMessages(null)
+        handler.removeCallbacks(snoozeRunnable)
         handler.postDelayed({
             Thread {
                 val actuallyReachable = verifySocketReachability()
@@ -114,10 +131,6 @@ class NetworkWatcherService : Service() {
         }, debounceDelayMs)
     }
 
-    /**
-     * Active TCP probe to Cloudflare DNS (1.1.1.1:53) to confirm true internet reachability,
-     * filtering out captive portals and momentary signal jitter.
-     */
     private fun verifySocketReachability(): Boolean {
         return try {
             val socket = Socket()
@@ -148,20 +161,107 @@ class NetworkWatcherService : Service() {
         wakeLock?.acquire(10 * 60 * 1000L)
         startAudio(customSound)
         startVibration()
-        // Launch full-screen dismiss overlay over lockscreen
-        val intent = Intent(this, AlarmDismissActivity::class.java).apply {
+
+        // 1. Post High Importance Notification with DISMISS & SNOOZE actions in notification shade
+        val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val alarmChannel = NotificationChannel(
+                CHANNEL_ID_ALARM,
+                "WiFry Connection Alarms",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "High priority network drop and restore alerts with sound"
+                setBypassDnd(true)
+            }
+            notificationManager.createNotificationChannel(alarmChannel)
+        }
+
+        val dismissIntent = Intent(this, NetworkWatcherService::class.java).apply {
+            action = ACTION_DISMISS
+        }
+        val dismissPendingIntent = PendingIntent.getService(
+            this, 0, dismissIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val snoozeIntent = Intent(this, NetworkWatcherService::class.java).apply {
+            action = ACTION_SNOOZE
+        }
+        val snoozePendingIntent = PendingIntent.getService(
+            this, 1, snoozeIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val overlayIntent = Intent(this, AlarmDismissActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra("ALARM_TITLE", title)
         }
-        startActivity(intent)
+        val fullScreenPendingIntent = PendingIntent.getActivity(
+            this, 2, overlayIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val alarmNotification = NotificationCompat.Builder(this, CHANNEL_ID_ALARM)
+            .setContentTitle("⚠️ " + title)
+            .setContentText("Tap DISMISS or SNOOZE (5 Min) to silence alarm")
+            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setFullScreenIntent(fullScreenPendingIntent, true)
+            .setOngoing(true)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "DISMISS", dismissPendingIntent)
+            .addAction(android.R.drawable.ic_menu_recent_history, "SNOOZE (5 MIN)", snoozePendingIntent)
+            .build()
+
+        notificationManager.notify(NOTIFICATION_ID, alarmNotification)
+
+        // 2. Launch full-screen dismiss overlay over lockscreen
+        try {
+            startActivity(overlayIntent)
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+
+        // 3. Safety auto-timeout (3 minutes max audio ringing if left unattended)
+        handler.removeCallbacks(autoTimeoutRunnable)
+        handler.postDelayed(autoTimeoutRunnable, 3 * 60 * 1000L)
+    }
+
+    private fun dismissAlarm() {
+        handler.removeCallbacks(autoTimeoutRunnable)
+        handler.removeCallbacks(snoozeRunnable)
+        stopAlarmAndVibration()
+
+        // Restore ongoing background notification
+        val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        notificationManager.notify(NOTIFICATION_ID, buildOngoingNotification())
+    }
+
+    private fun snoozeAlarm() {
+        handler.removeCallbacks(autoTimeoutRunnable)
+        stopAlarmAndVibration()
+
+        // Post snoozed status notification
+        val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val snoozedNotif = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("WiFry Sentinel — Snoozed")
+            .setContentText("Alarm snoozed for 5 minutes. Re-checking network state soon…")
+            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+            .setOngoing(true)
+            .build()
+        notificationManager.notify(NOTIFICATION_ID, snoozedNotif)
+
+        // Schedule snooze re-check in 5 minutes
+        handler.removeCallbacks(snoozeRunnable)
+        handler.postDelayed(snoozeRunnable, SNOOZE_DURATION_MS)
     }
 
     private fun startAudio(uriString: String?) {
         stopAudio()
         try {
             val uri = if (!uriString.isNullOrEmpty()) android.net.Uri.parse(uriString)
-                      else RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-                           ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+                       else RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                            ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
             mediaPlayer = MediaPlayer().apply {
                 setDataSource(applicationContext, uri)
                 setAudioAttributes(
@@ -206,6 +306,8 @@ class NetworkWatcherService : Service() {
     }
 
     private fun stopWatcher() {
+        handler.removeCallbacks(autoTimeoutRunnable)
+        handler.removeCallbacks(snoozeRunnable)
         stopAlarmAndVibration()
         networkCallback?.let {
             try { connectivityManager.unregisterNetworkCallback(it) } catch (ignored: Exception) {}
