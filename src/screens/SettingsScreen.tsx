@@ -1,0 +1,467 @@
+import React, { useState } from 'react';
+import {
+  View,
+  Text,
+  Switch,
+  StyleSheet,
+  ScrollView,
+  TouchableOpacity,
+  Linking,
+  Platform,
+} from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { AppStore } from '../store/appStore';
+import { WiFryBridge } from '../native/WiFryBridge';
+import { Colors, Typography, Spacing, Radius } from '../styles/theme';
+import { ThemedAlertModal, AlertConfig } from '../components/ThemedAlert';
+
+interface DeveloperApp {
+  name: string;
+  url: string;
+  description: string;
+  icon: string;
+}
+
+const DEVELOPER_APPS: DeveloperApp[] = [
+  {
+    name: 'Biokeeper',
+    url: 'https://play.google.com/store/apps/details?id=com.biokeeper&hl=en',
+    description: 'Personal data & identity preservation vault',
+    icon: '🔐',
+  },
+  {
+    name: 'Salama Msichana',
+    url: 'https://play.google.com/store/apps/details?id=com.biokeyper.salama',
+    description: 'Women’s safety & emergency response utility',
+    icon: '🛡️',
+  },
+  {
+    name: 'BusKing',
+    url: 'https://play.google.com/store/apps/details?id=com.buskingapp',
+    description: 'Public transit & bus booking assistant',
+    icon: '🚌',
+  },
+  {
+    name: 'Wasteless',
+    url: 'https://play.google.com/store/apps/details?id=com.josephat.Wasteless',
+    description: 'Smart eco tracking & waste reduction manager',
+    icon: '🌱',
+  },
+];
+
+export const SettingsScreen: React.FC = () => {
+  const insets = useSafeAreaInsets();
+  const [alertOnLost, setAlertOnLost] = useState(() => AppStore.getAlertOnLost());
+  const [alertOnRestored, setAlertOnRestored] = useState(() => AppStore.getAlertOnRestored());
+  const [debounceMs, setDebounceMs] = useState(() => AppStore.getDebounceMs());
+  const [showSystemApps, setShowSystemApps] = useState(() => AppStore.getShowSystemApps());
+
+  const [alertConfig, setAlertConfig] = useState<AlertConfig>({
+    visible: false,
+    title: '',
+    message: '',
+  });
+
+  const debounceOptions = [1500, 3000, 3500, 5000, 8000, 10000];
+
+  const requestBatteryOptimization = () => {
+    setAlertConfig({
+      visible: true,
+      title: 'Battery Optimization',
+      message:
+        'WiFry needs to be excluded from battery optimization to ensure alarms fire reliably even when the phone is in deep sleep. Tap Open Settings to grant this permission.',
+      icon: '⚡',
+      cancelText: 'Cancel',
+      confirmText: 'Open Settings',
+      onConfirm: async () => {
+        try {
+          await WiFryBridge.requestIgnoreBatteryOptimizations();
+        } catch {
+          Linking.openSettings();
+        }
+      },
+    });
+  };
+
+  const openAppStoreLink = async (url: string) => {
+    try {
+      const supported = await Linking.canOpenURL(url);
+      if (supported) {
+        await Linking.openURL(url);
+      } else {
+        await Linking.openURL(url);
+      }
+    } catch {
+      await Linking.openURL(url);
+    }
+  };
+
+  return (
+    <View style={[styles.root, { paddingTop: Math.max(insets.top + 8, 44) }]}>
+      <Text style={styles.pageTitle}>Settings</Text>
+
+      <ScrollView showsVerticalScrollIndicator={false}>
+        {/* ── Sentinel Alerts ── */}
+        <Text style={styles.sectionLabel}>NETWORK SENTINEL</Text>
+        <View style={styles.card}>
+          <View style={styles.row}>
+            <View style={styles.rowLabel}>
+              <Text style={styles.rowTitle}>🔴  Alarm on disconnect</Text>
+              <Text style={styles.rowDesc}>Sound alarm when internet is lost</Text>
+            </View>
+            <Switch
+              value={alertOnLost}
+              onValueChange={v => {
+                setAlertOnLost(v);
+                AppStore.setAlertOnLost(v);
+              }}
+              trackColor={{ false: Colors.border, true: Colors.dangerDark }}
+              thumbColor={alertOnLost ? Colors.danger : Colors.textMuted}
+            />
+          </View>
+          <View style={[styles.row, styles.rowBorderTop]}>
+            <View style={styles.rowLabel}>
+              <Text style={styles.rowTitle}>🟢  Alarm on reconnect</Text>
+              <Text style={styles.rowDesc}>Sound alarm when internet is restored</Text>
+            </View>
+            <Switch
+              value={alertOnRestored}
+              onValueChange={v => {
+                setAlertOnRestored(v);
+                AppStore.setAlertOnRestored(v);
+              }}
+              trackColor={{ false: Colors.border, true: Colors.successDark }}
+              thumbColor={alertOnRestored ? Colors.success : Colors.textMuted}
+            />
+          </View>
+        </View>
+
+        {/* ── Debounce Delay ── */}
+        <Text style={styles.sectionLabel}>DEBOUNCE DELAY</Text>
+        <View style={styles.card}>
+          <Text style={styles.rowDesc}>
+            Prevents false alarms from momentary signal drops. A higher delay means fewer false alarms but slightly slower detection.
+          </Text>
+          <View style={styles.chipRow}>
+            {debounceOptions.map(ms => (
+              <TouchableOpacity
+                key={ms}
+                style={[styles.chip, debounceMs === ms && styles.chipActive]}
+                onPress={() => {
+                  setDebounceMs(ms);
+                  AppStore.setDebounceMs(ms);
+                }}
+              >
+                <Text style={[styles.chipText, debounceMs === ms && styles.chipTextActive]}>
+                  {ms >= 1000 ? `${ms / 1000}s` : `${ms}ms`}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+        </View>
+
+        {/* ── App List ── */}
+        <Text style={styles.sectionLabel}>APP LIST</Text>
+        <View style={styles.card}>
+          <View style={styles.row}>
+            <View style={styles.rowLabel}>
+              <Text style={styles.rowTitle}>Show system apps</Text>
+              <Text style={styles.rowDesc}>Include pre-installed system packages in the firewall list</Text>
+            </View>
+            <Switch
+              value={showSystemApps}
+              onValueChange={v => {
+                setShowSystemApps(v);
+                AppStore.setShowSystemApps(v);
+              }}
+              trackColor={{ false: Colors.border, true: Colors.primaryDark }}
+              thumbColor={showSystemApps ? Colors.primary : Colors.textMuted}
+            />
+          </View>
+        </View>
+
+        {/* ── Battery ── */}
+        <Text style={styles.sectionLabel}>BATTERY & RELIABILITY</Text>
+        <View style={styles.card}>
+          <Text style={styles.rowDesc}>
+            Some OEM Android versions (Samsung, Xiaomi, OnePlus) aggressively kill background services. Exclude WiFry from battery optimization for 100% alarm reliability.
+          </Text>
+          <TouchableOpacity style={styles.actionBtn} onPress={requestBatteryOptimization}>
+            <Text style={styles.actionBtnText}>⚡  Open Battery Settings</Text>
+          </TouchableOpacity>
+        </View>
+
+        {/* ── About ── */}
+        <Text style={styles.sectionLabel}>ABOUT</Text>
+        <View style={styles.card}>
+          <Text style={styles.rowTitle}>WiFry v1.0.0</Text>
+          <Text style={styles.rowDesc}>Zero-server on-device network guardian.</Text>
+          <Text style={[styles.rowDesc, { marginTop: 8 }]}>
+            All firewall operations are 100% on-device. No traffic is routed to external servers. No analytics. No account required.
+          </Text>
+
+          <View style={styles.aboutDivider} />
+
+          <Text style={styles.aboutHeader}>What WiFry Does:</Text>
+
+          <View style={styles.bulletRow}>
+            <Text style={styles.bulletIcon}>🛡️</Text>
+            <Text style={styles.bulletText}>
+              <Text style={styles.boldText}>On-Device Firewall:</Text> Turn off internet access for any app or game with one switch to save mobile data, block unwanted ads, and eliminate background distractions.
+            </Text>
+          </View>
+
+          <View style={styles.bulletRow}>
+            <Text style={styles.bulletIcon}>🔔</Text>
+            <Text style={styles.bulletText}>
+              <Text style={styles.boldText}>Network Sentinel:</Text> Rings an alarm the exact moment your Wi-Fi or internet connection drops or reconnects so you never go offline silently.
+            </Text>
+          </View>
+
+          <View style={styles.bulletRow}>
+            <Text style={styles.bulletIcon}>🎯</Text>
+            <Text style={styles.bulletText}>
+              <Text style={styles.boldText}>Focus & Game Sanctuary:</Text> Create customized schedules or auto-isolate games for quiet, uninterrupted focus.
+            </Text>
+          </View>
+
+          <View style={styles.badgeCard}>
+            <Text style={styles.badgeText}>💚 100% Free • No Ads • No Subscriptions • Zero Data Tracking</Text>
+          </View>
+        </View>
+
+        {/* ── Other Apps by the Developer ── */}
+        <Text style={styles.sectionLabel}>OTHER APPS BY THE DEVELOPER</Text>
+        <View style={styles.card}>
+          {DEVELOPER_APPS.map((app, index) => (
+            <TouchableOpacity
+              key={app.name}
+              style={[styles.appRow, index > 0 && styles.rowBorderTop]}
+              onPress={() => openAppStoreLink(app.url)}
+              activeOpacity={0.7}
+            >
+              <View style={styles.appIconBg}>
+                <Text style={styles.appIconText}>{app.icon}</Text>
+              </View>
+              <View style={styles.appInfo}>
+                <View style={styles.appNameRow}>
+                  <Text style={styles.appName}>{app.name}</Text>
+                  <View style={styles.storeBadge}>
+                    <Text style={styles.storeBadgeText}>Play Store ↗</Text>
+                  </View>
+                </View>
+                <Text style={styles.appDesc}>{app.description}</Text>
+              </View>
+            </TouchableOpacity>
+          ))}
+        </View>
+
+        <View style={{ height: 120 }} />
+      </ScrollView>
+
+      {/* Themed Alert Dialog */}
+      <ThemedAlertModal
+        config={alertConfig}
+        onClose={() => setAlertConfig(prev => ({ ...prev, visible: false }))}
+      />
+    </View>
+  );
+};
+
+const styles = StyleSheet.create({
+  root: {
+    flex: 1,
+    backgroundColor: Colors.bg,
+    paddingHorizontal: Spacing.lg,
+    paddingTop: 48,
+  },
+  pageTitle: {
+    color: Colors.textPrimary,
+    fontSize: Typography.fontSizes['2xl'],
+    fontWeight: Typography.fontWeights.extrabold,
+    marginBottom: Spacing.xl,
+  },
+  sectionLabel: {
+    color: Colors.textMuted,
+    fontSize: Typography.fontSizes.xs,
+    fontWeight: Typography.fontWeights.bold,
+    letterSpacing: 1.2,
+    marginBottom: Spacing.sm,
+    marginTop: Spacing.lg,
+  },
+  card: {
+    backgroundColor: Colors.bgCard,
+    borderRadius: Radius.lg,
+    padding: Spacing.lg,
+    borderWidth: 1,
+    borderColor: Colors.border,
+  },
+  row: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: 6,
+  },
+  rowBorderTop: {
+    borderTopWidth: 1,
+    borderTopColor: Colors.border,
+    marginTop: 8,
+    paddingTop: 14,
+  },
+  rowLabel: {
+    flex: 1,
+    paddingRight: 12,
+  },
+  rowTitle: {
+    color: Colors.textPrimary,
+    fontSize: Typography.fontSizes.base,
+    fontWeight: Typography.fontWeights.semibold,
+  },
+  rowDesc: {
+    color: Colors.textSecondary,
+    fontSize: Typography.fontSizes.sm,
+    marginTop: 2,
+    lineHeight: 18,
+  },
+  chipRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 12,
+  },
+  chip: {
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: Radius.full,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    backgroundColor: Colors.bgInput,
+  },
+  chipActive: {
+    borderColor: Colors.primary,
+    backgroundColor: Colors.primaryGlow,
+  },
+  chipText: {
+    color: Colors.textSecondary,
+    fontSize: Typography.fontSizes.sm,
+    fontWeight: Typography.fontWeights.medium,
+  },
+  chipTextActive: {
+    color: Colors.primary,
+    fontWeight: Typography.fontWeights.bold,
+  },
+  actionBtn: {
+    backgroundColor: Colors.primaryGlow,
+    borderRadius: Radius.md,
+    borderWidth: 1,
+    borderColor: Colors.primary,
+    paddingVertical: 12,
+    alignItems: 'center',
+    marginTop: 12,
+  },
+  actionBtnText: {
+    color: Colors.primary,
+    fontWeight: Typography.fontWeights.bold,
+    fontSize: Typography.fontSizes.base,
+  },
+  // About section enhancements
+  aboutDivider: {
+    height: 1,
+    backgroundColor: Colors.border,
+    marginVertical: 14,
+  },
+  aboutHeader: {
+    color: Colors.textPrimary,
+    fontSize: Typography.fontSizes.sm,
+    fontWeight: Typography.fontWeights.bold,
+    marginBottom: 8,
+  },
+  bulletRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    marginBottom: 10,
+    paddingRight: 8,
+  },
+  bulletIcon: {
+    fontSize: 16,
+    marginRight: 8,
+    marginTop: 1,
+  },
+  bulletText: {
+    color: Colors.textSecondary,
+    fontSize: Typography.fontSizes.sm,
+    lineHeight: 19,
+    flex: 1,
+  },
+  boldText: {
+    color: Colors.textPrimary,
+    fontWeight: Typography.fontWeights.bold,
+  },
+  badgeCard: {
+    backgroundColor: 'rgba(0, 210, 255, 0.08)',
+    borderWidth: 1,
+    borderColor: 'rgba(0, 210, 255, 0.25)',
+    borderRadius: Radius.md,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    marginTop: 8,
+    alignItems: 'center',
+  },
+  badgeText: {
+    color: Colors.primary,
+    fontSize: Typography.fontSizes.xs,
+    fontWeight: Typography.fontWeights.bold,
+    textAlign: 'center',
+  },
+  // Other apps section
+  appRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 10,
+  },
+  appIconBg: {
+    width: 44,
+    height: 44,
+    borderRadius: 12,
+    backgroundColor: Colors.bgInput,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginRight: 12,
+  },
+  appIconText: {
+    fontSize: 22,
+  },
+  appInfo: {
+    flex: 1,
+  },
+  appNameRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  appName: {
+    color: Colors.textPrimary,
+    fontSize: Typography.fontSizes.base,
+    fontWeight: Typography.fontWeights.bold,
+  },
+  storeBadge: {
+    backgroundColor: Colors.primaryGlow,
+    borderWidth: 1,
+    borderColor: Colors.primary,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: Radius.full,
+  },
+  storeBadgeText: {
+    color: Colors.primary,
+    fontSize: 10,
+    fontWeight: Typography.fontWeights.bold,
+  },
+  appDesc: {
+    color: Colors.textMuted,
+    fontSize: Typography.fontSizes.xs,
+    marginTop: 2,
+  },
+});
