@@ -9,6 +9,9 @@ import android.media.RingtoneManager
 import android.net.*
 import android.os.*
 import androidx.core.app.NotificationCompat
+import com.facebook.react.ReactApplication
+import com.facebook.react.bridge.Arguments
+import com.facebook.react.modules.core.DeviceEventManagerModule
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -88,7 +91,7 @@ class NetworkWatcherService : Service() {
         }
         val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
         wakeLock = powerManager.newWakeLock(
-            PowerManager.PARTIAL_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+            PowerManager.PARTIAL_WAKE_LOCK,
             "WiFry::SentinelLock"
         )
     }
@@ -189,6 +192,8 @@ class NetworkWatcherService : Service() {
     }
 
     private fun scheduleVerification(reportedState: Boolean) {
+        // Release any held WakeLock before re-acquiring to avoid accumulation
+        if (wakeLock?.isHeld == true) wakeLock?.release()
         // Keep CPU awake during verification delay even in Doze mode
         wakeLock?.acquire(debounceDelayMs + 5000L)
         handler.removeCallbacks(snoozeRunnable)
@@ -215,14 +220,41 @@ class NetworkWatcherService : Service() {
         if (!isInitialized) {
             isCurrentlyConnected = connectedNow
             isInitialized = true
+            emitConnectionEvent("onConnectionStateChange", connectedNow)
             return
         }
         if (isCurrentlyConnected && !connectedNow) {
             isCurrentlyConnected = false
+            emitConnectionEvent("onConnectionLost", false)
             if (alertOnLost) triggerSiren("Internet Connection Lost", soundLostUri)
         } else if (!isCurrentlyConnected && connectedNow) {
             isCurrentlyConnected = true
+            emitConnectionEvent("onConnectionRestored", true)
             if (alertOnRestored) triggerSiren("Internet Connection Restored", soundRestoredUri)
+        }
+    }
+
+    /**
+     * Emit a named event to the React Native JS layer so UI can react in real-time.
+     * Safe to call even if the RN runtime is not attached (e.g. app is killed).
+     */
+    private fun emitConnectionEvent(eventName: String, connected: Boolean) {
+        try {
+            val reactApp = application as? ReactApplication ?: return
+            val catalystInstance = reactApp.reactHost
+                ?.currentReactContext
+                ?.catalystInstance ?: return
+            if (!catalystInstance.isDestroyed) {
+                val params = Arguments.createMap().apply {
+                    putBoolean("connected", connected)
+                }
+                reactApp.reactHost
+                    ?.currentReactContext
+                    ?.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+                    ?.emit(eventName, params)
+            }
+        } catch (ignored: Exception) {
+            // RN runtime not available; ignore silently
         }
     }
 

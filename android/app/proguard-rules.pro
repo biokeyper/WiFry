@@ -7,4 +7,22 @@
 # For more details, see
 #   http://developer.android.com/guide/developing/tools/proguard.html
 
-# Add any project specific keep options here:
+# ─── WiFry Keep Rules ──────────────────────────────────────────────────────────
+
+# Background services and BroadcastReceivers must not be renamed
+-keep class com.wifry.firewall.LocalFirewallService { *; }
+-keep class com.wifry.alarm.NetworkWatcherService { *; }
+-keep class com.wifry.alarm.AlarmDismissActivity { *; }
+-keep class com.wifry.boot.BootReceiver { *; }
+-keep class com.wifry.focus.FocusProfileReceiver { *; }
+-keep class com.wifry.focus.FocusProfileModule { *; }
+
+# React Native native module getName() must be preserved
+-keepclassmembers class * extends com.facebook.react.bridge.ReactContextBaseJavaModule {
+    public java.lang.String getName();
+}
+
+# React Native @ReactMethod annotated methods must survive
+-keepclassmembers class * {
+    @com.facebook.react.bridge.ReactMethod <methods>;
+}

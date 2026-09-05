@@ -4,27 +4,21 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { AppNavigator } from './src/navigation/AppNavigator';
 import { preloadStore } from './src/store/appStore';
 import { Colors } from './src/styles/theme';
-import { ThemedAlertModal, AlertConfig } from './src/components/ThemedAlert';
+import { AlertProvider, useAlert } from './src/components/AlertProvider';
+import { ErrorBoundary } from './src/components/ErrorBoundary';
 import { WiFryBridge } from './src/native/WiFryBridge';
 
 /**
- * WiFry — Root Application Component
- * Preloads persistent store, inspects & requests runtime permissions, then renders the app.
+ * Permission setup — runs after the AlertProvider is mounted so it can use useAlert().
  */
-export default function App() {
-  const [ready, setReady] = useState(false);
-  const [alertConfig, setAlertConfig] = useState<AlertConfig>({
-    visible: false,
-    title: '',
-    message: '',
-  });
+const PermissionSetup: React.FC<{ onReady: () => void }> = ({ onReady }) => {
+  const { showAlert } = useAlert();
 
   useEffect(() => {
     const init = async () => {
-      // Preload AsyncStorage cache so all store reads are synchronous
       await preloadStore();
       await requestPermissions();
-      setReady(true);
+      onReady();
     };
     init();
   }, []);
@@ -38,8 +32,7 @@ export default function App() {
           PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS,
         );
         if (granted !== PermissionsAndroid.RESULTS.GRANTED) {
-          setAlertConfig({
-            visible: true,
+          showAlert({
             title: 'Notification Permission',
             message:
               'WiFry requires notification permissions to display active Firewall status and Network Sentinel connectivity alerts.',
@@ -57,8 +50,7 @@ export default function App() {
 
       // Exact Alarm Permission check on Android 12+ (API 31+)
       if (!status.canScheduleExactAlarms) {
-        setAlertConfig({
-          visible: true,
+        showAlert({
           title: 'Alarm & Schedule Permission',
           message:
             'To trigger network connection loss alarms accurately in deep sleep, WiFry needs permission to schedule exact alarms.',
@@ -73,21 +65,37 @@ export default function App() {
     }
   };
 
+  return null;
+};
+
+/**
+ * WiFry — Root Application Component
+ * Preloads persistent store, inspects & requests runtime permissions, then renders the app.
+ */
+export default function App() {
+  const [ready, setReady] = useState(false);
+
   if (!ready) {
     return (
-      <View style={{ flex: 1, backgroundColor: Colors.bg, justifyContent: 'center', alignItems: 'center' }}>
-        <ActivityIndicator size="large" color={Colors.primary} />
-      </View>
+      <SafeAreaProvider>
+        <View style={{ flex: 1, backgroundColor: Colors.bg, justifyContent: 'center', alignItems: 'center' }}>
+          <ActivityIndicator size="large" color={Colors.primary} />
+          {/* AlertProvider mounted here so permission alerts work during init */}
+          <AlertProvider>
+            <PermissionSetup onReady={() => setReady(true)} />
+          </AlertProvider>
+        </View>
+      </SafeAreaProvider>
     );
   }
 
   return (
-    <SafeAreaProvider>
-      <AppNavigator />
-      <ThemedAlertModal
-        config={alertConfig}
-        onClose={() => setAlertConfig(prev => ({ ...prev, visible: false }))}
-      />
-    </SafeAreaProvider>
+    <ErrorBoundary>
+      <SafeAreaProvider>
+        <AlertProvider>
+          <AppNavigator />
+        </AlertProvider>
+      </SafeAreaProvider>
+    </ErrorBoundary>
   );
 }

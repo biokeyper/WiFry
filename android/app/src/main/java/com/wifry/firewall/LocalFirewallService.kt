@@ -15,6 +15,7 @@ import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import java.io.FileInputStream
 import java.io.IOException
+import android.util.Log
 
 /**
  * Zero-Server On-Device Blackhole Firewall
@@ -114,9 +115,42 @@ class LocalFirewallService : VpnService() {
             return
         }
 
-        vpnInterface = builder.establish()
+        val iface = builder.establish()
+        if (iface == null) {
+            // VPN establish() returned null — another VPN is active or permission was revoked.
+            // Clear the persisted enabled flag so BootReceiver doesn't retry indefinitely.
+            Log.w("LocalFirewallService", "establish() returned null — VPN unavailable")
+            getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit().putBoolean(KEY_FIREWALL_ENABLED, false).apply()
+            showRetryNotification()
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return
+        }
+        vpnInterface = iface
         isRunning = true
         startPacketSink()
+    }
+
+    private fun showRetryNotification() {
+        createNotificationChannel()
+        // Build a tap-to-retry notification using a PendingIntent that re-triggers the firewall
+        val retryIntent = Intent(this, LocalFirewallService::class.java).apply {
+            action = ACTION_START
+        }
+        val retryPending = PendingIntent.getService(
+            this, 999, retryIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val nm = getSystemService(NotificationManager::class.java)
+        val notif = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("WiFry Firewall Unavailable")
+            .setContentText("Another VPN is active or permission was revoked. Tap to retry.")
+            .setSmallIcon(android.R.drawable.ic_lock_power_off)
+            .setContentIntent(retryPending)
+            .setAutoCancel(true)
+            .build()
+        nm.notify(NOTIFICATION_ID + 1, notif)
     }
 
     private fun startPacketSink() {

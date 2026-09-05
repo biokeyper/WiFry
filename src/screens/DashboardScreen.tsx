@@ -9,28 +9,24 @@ import {
   ActivityIndicator,
   StatusBar,
   Animated,
-  ScrollView,
+  FlatList,
   RefreshControl,
   Platform,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { WiFryBridge, InstalledApp } from '../native/WiFryBridge';
+import { WiFryBridge, InstalledApp, onConnectionChange } from '../native/WiFryBridge';
 import { AppStore } from '../store/appStore';
 import { Colors, Typography, Spacing, Radius } from '../styles/theme';
 import AppListItem from '../components/AppListItem';
-import { ThemedAlertModal, AlertConfig } from '../components/ThemedAlert';
+import { useAlert } from '../components/AlertProvider';
 
 export const DashboardScreen: React.FC = () => {
   const insets = useSafeAreaInsets();
+  const { showAlert } = useAlert();
 
   // App inventory
   const [apps, setApps] = useState<InstalledApp[]>([]);
   const [isLoading, setIsLoading] = useState(true);
-  const [alertConfig, setAlertConfig] = useState<AlertConfig>({
-    visible: false,
-    title: '',
-    message: '',
-  });
   const [refreshing, setRefreshing] = useState(false);
   const [search, setSearch] = useState('');
 
@@ -61,6 +57,19 @@ export const DashboardScreen: React.FC = () => {
     if (Platform.OS === 'android') {
       (StatusBar as any).setBackgroundColor?.(Colors.bg, true);
     }
+
+    // Subscribe to native→JS connection events for real-time status updates
+    const unsubLost = onConnectionChange('onConnectionLost', () => {
+      setSentinelEnabled(true); // Ensure UI stays in sync
+    });
+    const unsubRestored = onConnectionChange('onConnectionRestored', () => {
+      setSentinelEnabled(true);
+    });
+
+    return () => {
+      unsubLost();
+      unsubRestored();
+    };
   }, []);
 
   const startPulse = () => {
@@ -76,12 +85,11 @@ export const DashboardScreen: React.FC = () => {
     try {
       if (showRefresh) setRefreshing(true);
       else setIsLoading(true);
-      const list = await WiFryBridge.getInstalledApps(false);
+      const list = await WiFryBridge.getInstalledApps(AppStore.getShowSystemApps());
       list.sort((a, b) => a.appName.localeCompare(b.appName));
       setApps(list);
     } catch {
-      setAlertConfig({
-        visible: true,
+      showAlert({
         title: 'Error',
         message: 'Failed to load installed apps.',
         icon: '⚠️',
@@ -154,9 +162,7 @@ export const DashboardScreen: React.FC = () => {
     try {
       const status = await WiFryBridge.checkPermissionStatus();
       if (!status.vpnPrepared) {
-        // Show our designed Pre-VPN explanation dialog before OS prompt
-        setAlertConfig({
-          visible: true,
+        showAlert({
           title: 'Zero-Server Firewall Setup',
           message:
             'WiFry uses a 100% on-device VPN interface to filter app traffic locally. Zero traffic is sent to external servers, and your IP address is NOT changed.',
@@ -168,8 +174,7 @@ export const DashboardScreen: React.FC = () => {
               await WiFryBridge.applyBlockRules(list);
               setFirewallActive(true);
             } catch {
-              setAlertConfig({
-                visible: true,
+              showAlert({
                 title: 'VPN Permission Required',
                 message: 'Please accept the Android system VPN prompt to enable per-app blocking.',
                 icon: '⚠️',
@@ -178,17 +183,14 @@ export const DashboardScreen: React.FC = () => {
               setFirewallActive(false);
             }
           },
-          onCancel: () => {
-            setFirewallActive(false);
-          },
+          onCancel: () => setFirewallActive(false),
         });
       } else {
         await WiFryBridge.applyBlockRules(list);
         setFirewallActive(true);
       }
     } catch {
-      setAlertConfig({
-        visible: true,
+      showAlert({
         title: 'Firewall Error',
         message: 'Unable to start local VPN firewall.',
         icon: '⚠️',
@@ -202,8 +204,7 @@ export const DashboardScreen: React.FC = () => {
   const toggleMasterFirewall = async (enable: boolean) => {
     if (enable) {
       if (blockedPackages.size === 0) {
-        setAlertConfig({
-          visible: true,
+        showAlert({
           title: 'No Apps Selected',
           message: 'Please select at least one app below to isolate with the firewall.',
           icon: 'ℹ️',
@@ -255,6 +256,135 @@ export const DashboardScreen: React.FC = () => {
 
   const gameCount = apps.filter(a => a.isGame).length;
 
+  // ── FlatList helpers ────────────────────────────────────────────────────────
+
+  const renderApp = useCallback(({ item }: { item: InstalledApp }) => (
+    <AppListItem
+      app={item}
+      isBlocked={blockedPackages.has(item.packageName)}
+      onToggle={toggleApp}
+    />
+  ), [blockedPackages, toggleApp]);
+
+  const keyExtractor = useCallback((item: InstalledApp) => item.packageName, []);
+
+  const ListHeader = (
+    <>
+      {/* ── Master Firewall Tunnel Switch ── */}
+      <View style={[styles.card, styles.masterTunnelCard, firewallActive && styles.masterTunnelCardActive]}>
+        <View style={styles.cardTitleRow}>
+          <View style={{ flex: 1 }}>
+            <View style={styles.tunnelStatusRow}>
+              <Text style={styles.masterTunnelTitle}>🛡️ Firewall Tunnel</Text>
+              <View style={[styles.statusBadge, firewallActive ? styles.statusBadgeActive : styles.statusBadgeInactive]}>
+                <Text style={[styles.statusBadgeText, firewallActive ? styles.statusBadgeTextActive : styles.statusBadgeTextInactive]}>
+                  {firewallActive ? 'ACTIVE' : 'PAUSED'}
+                </Text>
+              </View>
+            </View>
+            <Text style={styles.masterTunnelSub}>
+              {firewallActive
+                ? `Zero-server VPN active • ${blockedPackages.size} app${blockedPackages.size !== 1 ? 's' : ''} blocked`
+                : 'Tunnel paused — tap switch to activate firewall'}
+            </Text>
+          </View>
+          <Switch
+            value={firewallActive}
+            onValueChange={toggleMasterFirewall}
+            trackColor={{ false: Colors.border, true: Colors.primaryDark }}
+            thumbColor={firewallActive ? Colors.primary : Colors.textMuted}
+            accessibilityLabel="Firewall tunnel toggle"
+            accessibilityRole="switch"
+          />
+        </View>
+      </View>
+
+      {/* ── Network Sentinel Card ── */}
+      <View style={styles.card}>
+        <View style={styles.cardTitleRow}>
+          <Text style={styles.cardTitle}>📡  Network Sentinel</Text>
+          <Switch
+            value={sentinelEnabled}
+            onValueChange={toggleSentinel}
+            trackColor={{ false: Colors.border, true: Colors.primaryDark }}
+            thumbColor={sentinelEnabled ? Colors.primary : Colors.textMuted}
+            accessibilityLabel="Network sentinel toggle"
+            accessibilityRole="switch"
+          />
+        </View>
+        <Text style={styles.cardDesc}>
+          Alarms when internet drops or restores — bypasses silent mode &amp; DND
+        </Text>
+        {sentinelEnabled && (
+          <>
+            <View style={styles.switchRow}>
+              <Text style={styles.switchLabel}>🔴  Alarm on disconnect</Text>
+              <Switch
+                value={alertOnLost}
+                onValueChange={v => updateSentinelAlert('lost', v)}
+                trackColor={{ false: Colors.border, true: Colors.dangerDark }}
+                thumbColor={alertOnLost ? Colors.danger : Colors.textMuted}
+                accessibilityLabel="Alarm on disconnect"
+              />
+            </View>
+            <View style={styles.switchRow}>
+              <Text style={styles.switchLabel}>🟢  Alarm on reconnect</Text>
+              <Switch
+                value={alertOnRestored}
+                onValueChange={v => updateSentinelAlert('restored', v)}
+                trackColor={{ false: Colors.border, true: Colors.successDark }}
+                thumbColor={alertOnRestored ? Colors.success : Colors.textMuted}
+                accessibilityLabel="Alarm on reconnect"
+              />
+            </View>
+          </>
+        )}
+      </View>
+
+      {/* ── Game Sanctuary Card ── */}
+      <View style={[styles.card, styles.sanctuaryCard]}>
+        <View style={styles.cardTitleRow}>
+          <View>
+            <Text style={styles.sanctuaryTitle}>🎮  Game Sanctuary</Text>
+            <Text style={styles.sanctuarySub}>
+              Auto-isolates {gameCount} game{gameCount !== 1 ? 's' : ''} — play ad-free
+            </Text>
+          </View>
+          <Switch
+            value={sanctuaryActive}
+            onValueChange={toggleSanctuary}
+            trackColor={{ false: Colors.border, true: '#7c3aed' }}
+            thumbColor={sanctuaryActive ? Colors.game : Colors.textMuted}
+            accessibilityLabel="Game sanctuary toggle"
+            accessibilityRole="switch"
+          />
+        </View>
+      </View>
+
+      {/* ── Firewall Section Header ── */}
+      <View style={styles.sectionHeader}>
+        <Text style={styles.sectionTitle}>Per-App Firewall</Text>
+        {blockedPackages.size > 0 && (
+          <View style={styles.badge}>
+            <Text style={styles.badgeText}>{blockedPackages.size} isolated</Text>
+          </View>
+        )}
+      </View>
+
+      {/* ── Search Bar ── */}
+      <TextInput
+        style={styles.searchBar}
+        placeholder="Search apps…"
+        placeholderTextColor={Colors.textMuted}
+        value={search}
+        onChangeText={setSearch}
+        clearButtonMode="while-editing"
+        accessibilityLabel="Search apps"
+        accessibilityHint="Filter the app list below"
+      />
+    </>
+  );
+
   return (
     <View style={[styles.root, { paddingTop: Math.max(insets.top + 8, 44) }]}>
       {/* Header */}
@@ -263,141 +393,42 @@ export const DashboardScreen: React.FC = () => {
           <Text style={styles.headerTitle}>WiFry</Text>
           <Text style={styles.headerSub}>Network Guardian</Text>
         </View>
-        <Animated.View style={[styles.sentinelDot, sentinelEnabled && styles.sentinelDotActive, { transform: [{ scale: sentinelEnabled ? pulseAnim : 1 }] }]} />
+        <Animated.View
+          style={[
+            styles.sentinelDot,
+            sentinelEnabled && styles.sentinelDotActive,
+            { transform: [{ scale: sentinelEnabled ? pulseAnim : 1 }] },
+          ]}
+          accessibilityLabel={sentinelEnabled ? 'Sentinel active' : 'Sentinel inactive'}
+        />
       </View>
 
-      <ScrollView
-        showsVerticalScrollIndicator={false}
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => loadApps(true)} tintColor={Colors.primary} />}
-        stickyHeaderIndices={[4]}
-      >
-        {/* ── Master Firewall Tunnel Switch ── */}
-        <View style={[styles.card, styles.masterTunnelCard, firewallActive && styles.masterTunnelCardActive]}>
-          <View style={styles.cardTitleRow}>
-            <View style={{ flex: 1 }}>
-              <View style={styles.tunnelStatusRow}>
-                <Text style={styles.masterTunnelTitle}>🛡️ Firewall Tunnel</Text>
-                <View style={[styles.statusBadge, firewallActive ? styles.statusBadgeActive : styles.statusBadgeInactive]}>
-                  <Text style={[styles.statusBadgeText, firewallActive ? styles.statusBadgeTextActive : styles.statusBadgeTextInactive]}>
-                    {firewallActive ? 'ACTIVE' : 'PAUSED'}
-                  </Text>
-                </View>
-              </View>
-              <Text style={styles.masterTunnelSub}>
-                {firewallActive
-                  ? `Zero-server VPN active • ${blockedPackages.size} app${blockedPackages.size !== 1 ? 's' : ''} blocked`
-                  : 'Tunnel paused — tap switch to activate firewall'}
-              </Text>
-            </View>
-            <Switch
-              value={firewallActive}
-              onValueChange={toggleMasterFirewall}
-              trackColor={{ false: Colors.border, true: Colors.primaryDark }}
-              thumbColor={firewallActive ? Colors.primary : Colors.textMuted}
+      {isLoading ? (
+        <ActivityIndicator size="large" color={Colors.primary} style={styles.loader} />
+      ) : (
+        <FlatList
+          data={filteredApps}
+          renderItem={renderApp}
+          keyExtractor={keyExtractor}
+          ListHeaderComponent={ListHeader}
+          showsVerticalScrollIndicator={false}
+          initialNumToRender={15}
+          maxToRenderPerBatch={10}
+          windowSize={7}
+          removeClippedSubviews
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={() => loadApps(true)}
+              tintColor={Colors.primary}
             />
-          </View>
-        </View>
-
-        {/* ── Network Sentinel Card ── */}
-        <View style={styles.card}>
-          <View style={styles.cardTitleRow}>
-            <Text style={styles.cardTitle}>📡  Network Sentinel</Text>
-            <Switch
-              value={sentinelEnabled}
-              onValueChange={toggleSentinel}
-              trackColor={{ false: Colors.border, true: Colors.primaryDark }}
-              thumbColor={sentinelEnabled ? Colors.primary : Colors.textMuted}
-            />
-          </View>
-          <Text style={styles.cardDesc}>
-            Alarms when internet drops or restores — bypasses silent mode & DND
-          </Text>
-          {sentinelEnabled && (
-            <>
-              <View style={styles.switchRow}>
-                <Text style={styles.switchLabel}>🔴  Alarm on disconnect</Text>
-                <Switch
-                  value={alertOnLost}
-                  onValueChange={v => updateSentinelAlert('lost', v)}
-                  trackColor={{ false: Colors.border, true: Colors.dangerDark }}
-                  thumbColor={alertOnLost ? Colors.danger : Colors.textMuted}
-                />
-              </View>
-              <View style={styles.switchRow}>
-                <Text style={styles.switchLabel}>🟢  Alarm on reconnect</Text>
-                <Switch
-                  value={alertOnRestored}
-                  onValueChange={v => updateSentinelAlert('restored', v)}
-                  trackColor={{ false: Colors.border, true: Colors.successDark }}
-                  thumbColor={alertOnRestored ? Colors.success : Colors.textMuted}
-                />
-              </View>
-            </>
-          )}
-        </View>
-
-        {/* ── Game Sanctuary Card ── */}
-        <View style={[styles.card, styles.sanctuaryCard]}>
-          <View style={styles.cardTitleRow}>
-            <View>
-              <Text style={styles.sanctuaryTitle}>🎮  Game Sanctuary</Text>
-              <Text style={styles.sanctuarySub}>
-                Auto-isolates {gameCount} game{gameCount !== 1 ? 's' : ''} — play ad-free
-              </Text>
-            </View>
-            <Switch
-              value={sanctuaryActive}
-              onValueChange={toggleSanctuary}
-              trackColor={{ false: Colors.border, true: '#7c3aed' }}
-              thumbColor={sanctuaryActive ? Colors.game : Colors.textMuted}
-            />
-          </View>
-        </View>
-
-        {/* ── Firewall Section Header ── */}
-        <View style={styles.sectionHeader}>
-          <Text style={styles.sectionTitle}>Per-App Firewall</Text>
-          {blockedPackages.size > 0 && (
-            <View style={styles.badge}>
-              <Text style={styles.badgeText}>{blockedPackages.size} isolated</Text>
-            </View>
-          )}
-        </View>
-
-        {/* ── Search Bar (sticky) ── */}
-        <View style={styles.searchContainer}>
-          <TextInput
-            style={styles.searchBar}
-            placeholder="Search apps…"
-            placeholderTextColor={Colors.textMuted}
-            value={search}
-            onChangeText={setSearch}
-            clearButtonMode="while-editing"
-          />
-        </View>
-
-        {/* ── App List ── */}
-        {isLoading ? (
-          <ActivityIndicator size="large" color={Colors.primary} style={styles.loader} />
-        ) : (
-          <>
-            {filteredApps.map(app => (
-              <AppListItem
-                key={app.packageName}
-                app={app}
-                isBlocked={blockedPackages.has(app.packageName)}
-                onToggle={toggleApp}
-              />
-            ))}
-            {filteredApps.length === 0 && (
-              <Text style={styles.emptyText}>No apps found</Text>
-            )}
-          </>
-        )}
-
-        <View style={styles.bottomPad} />
-      </ScrollView>
-      <ThemedAlertModal config={alertConfig} onClose={() => setAlertConfig(prev => ({ ...prev, visible: false }))} />
+          }
+          ListEmptyComponent={
+            <Text style={styles.emptyText}>No apps found</Text>
+          }
+          contentContainerStyle={styles.listContent}
+        />
+      )}
     </View>
   );
 };
@@ -559,10 +590,6 @@ const styles = StyleSheet.create({
     fontSize: Typography.fontSizes.xs,
     fontWeight: Typography.fontWeights.bold,
   },
-  searchContainer: {
-    backgroundColor: Colors.bg,
-    paddingVertical: Spacing.sm,
-  },
   searchBar: {
     backgroundColor: Colors.bgInput,
     color: Colors.textPrimary,
@@ -572,6 +599,7 @@ const styles = StyleSheet.create({
     fontSize: Typography.fontSizes.base,
     borderWidth: 1,
     borderColor: Colors.border,
+    marginBottom: Spacing.sm,
   },
   loader: {
     marginTop: 60,
@@ -582,7 +610,7 @@ const styles = StyleSheet.create({
     marginTop: 40,
     fontSize: Typography.fontSizes.base,
   },
-  bottomPad: {
-    height: 100,
+  listContent: {
+    paddingBottom: 100,
   },
 });

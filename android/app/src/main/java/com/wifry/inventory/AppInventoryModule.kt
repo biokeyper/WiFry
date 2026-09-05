@@ -6,20 +6,27 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
-import android.util.Base64
 import com.facebook.react.bridge.*
-import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
 
 /**
  * Queries installed applications and returns metadata including:
  * - packageName, appName, isSystemApp
  * - isGame (detected via ApplicationInfo.CATEGORY_GAME for Game Sanctuary mode)
- * - iconBase64 (PNG encoded as data URI for display in React Native Image)
+ * - iconBase64 (file:// URI to a 48×48 PNG in the app cache dir)
+ *
+ * Icons are cached on disk so repeated calls (tab switch, pull-to-refresh) are instant.
+ * Using file:// URIs avoids base64 encoding/decoding overhead and reduces bridge payload size.
  */
 class AppInventoryModule(private val reactContext: ReactApplicationContext) :
     ReactContextBaseJavaModule(reactContext) {
 
     override fun getName(): String = "AppInventoryModule"
+
+    private val iconCacheDir: File by lazy {
+        File(reactContext.cacheDir, "wifry_icons").also { it.mkdirs() }
+    }
 
     @ReactMethod
     fun getInstalledApplications(includeSystemApps: Boolean, promise: Promise) {
@@ -42,12 +49,14 @@ class AppInventoryModule(private val reactContext: ReactApplicationContext) :
                         (app.flags and ApplicationInfo.FLAG_IS_GAME) != 0
                     }
 
+                    val iconUri = getOrCacheIcon(pm, app)
+
                     val item = Arguments.createMap().apply {
                         putString("packageName", app.packageName)
                         putString("appName", pm.getApplicationLabel(app).toString())
                         putBoolean("isSystemApp", isSystem)
                         putBoolean("isGame", isGame)
-                        putString("iconBase64", drawableToBase64(app.loadIcon(pm)))
+                        putString("iconBase64", iconUri) // field name kept for JS compat; now a file:// URI
                     }
                     result.pushMap(item)
                 }
@@ -58,20 +67,40 @@ class AppInventoryModule(private val reactContext: ReactApplicationContext) :
         }.start()
     }
 
-    private fun drawableToBase64(drawable: Drawable): String {
-        val bitmap = if (drawable is BitmapDrawable && drawable.bitmap != null) {
-            drawable.bitmap
-        } else {
-            val w = drawable.intrinsicWidth.coerceAtLeast(1)
-            val h = drawable.intrinsicHeight.coerceAtLeast(1)
-            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(bmp)
-            drawable.setBounds(0, 0, canvas.width, canvas.height)
-            drawable.draw(canvas)
-            bmp
+    /**
+     * Returns a cached file:// URI for the icon. Writes the PNG on first call,
+     * subsequent calls hit the disk cache immediately.
+     */
+    private fun getOrCacheIcon(pm: PackageManager, app: ApplicationInfo): String {
+        val cacheFile = File(iconCacheDir, "${app.packageName}.png")
+        if (!cacheFile.exists()) {
+            try {
+                val drawable = app.loadIcon(pm)
+                val bitmap = drawableToBitmap(drawable, 48)
+                FileOutputStream(cacheFile).use { out ->
+                    bitmap.compress(Bitmap.CompressFormat.PNG, 85, out)
+                }
+                bitmap.recycle()
+            } catch (e: Exception) {
+                // Return empty string on failure; caller handles gracefully
+                return ""
+            }
         }
-        val out = ByteArrayOutputStream()
-        bitmap.compress(Bitmap.CompressFormat.PNG, 85, out)
-        return "data:image/png;base64," + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        return "file://${cacheFile.absolutePath}"
+    }
+
+    /**
+     * Convert any Drawable to a Bitmap scaled to [sizeDp]×[sizeDp] device pixels.
+     * Using 48px which renders sharply at mdpi–xxxhdpi without excess memory.
+     */
+    private fun drawableToBitmap(drawable: Drawable, sizePx: Int): Bitmap {
+        if (drawable is BitmapDrawable && drawable.bitmap != null) {
+            return Bitmap.createScaledBitmap(drawable.bitmap, sizePx, sizePx, true)
+        }
+        val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        drawable.setBounds(0, 0, sizePx, sizePx)
+        drawable.draw(canvas)
+        return bmp
     }
 }

@@ -86,5 +86,12 @@
         </intent-filter>
       </receiver>
 
+      <!-- Focus Profile Alarm Receiver — fires at profile start/end boundaries -->
+      <receiver
+        android:name=".focus.FocusProfileReceiver"
+        android:exported="false"
+        android:enabled="true" />
+
     </application>
 </manifest>
+

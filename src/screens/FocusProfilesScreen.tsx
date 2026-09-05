@@ -1,39 +1,45 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   View,
   Text,
   StyleSheet,
-  ScrollView,
+  FlatList,
   TouchableOpacity,
   Switch,
   TextInput,
   Modal,
   ActivityIndicator,
-  StatusBar,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AppStore, FocusProfile } from '../store/appStore';
 import { WiFryBridge, InstalledApp } from '../native/WiFryBridge';
 import { Colors, Typography, Spacing, Radius } from '../styles/theme';
-import { ThemedAlertModal, AlertConfig } from '../components/ThemedAlert';
+import { useAlert } from '../components/AlertProvider';
 
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
 const formatTime = (h: number, m: number) =>
   `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}`;
 
-const makeId = () => Math.random().toString(36).substring(2, 10);
+/** Cryptographically random profile ID using Hermes crypto.getRandomValues */
+const makeId = (): string => {
+  const bytes = new Uint8Array(8);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+};
+
+/** Persist profiles to AppStore and sync schedules natively */
+const persistProfiles = (profiles: FocusProfile[]) => {
+  AppStore.setFocusProfiles(profiles);
+  WiFryBridge.syncFocusProfiles(profiles).catch(() => {});
+};
 
 export const FocusProfilesScreen: React.FC = () => {
   const insets = useSafeAreaInsets();
+  const { showAlert } = useAlert();
   const [profiles, setProfiles] = useState<FocusProfile[]>(() => AppStore.getFocusProfiles());
   const [editingProfile, setEditingProfile] = useState<FocusProfile | null>(null);
   const [showModal, setShowModal] = useState(false);
-  const [alertConfig, setAlertConfig] = useState<AlertConfig>({
-    visible: false,
-    title: '',
-    message: '',
-  });
 
   const saveProfile = (profile: FocusProfile) => {
     setProfiles(prev => {
@@ -41,7 +47,7 @@ export const FocusProfilesScreen: React.FC = () => {
       const next = idx >= 0
         ? prev.map(p => (p.id === profile.id ? profile : p))
         : [...prev, profile];
-      AppStore.setFocusProfiles(next);
+      persistProfiles(next);
       return next;
     });
     setShowModal(false);
@@ -49,8 +55,7 @@ export const FocusProfilesScreen: React.FC = () => {
   };
 
   const deleteProfile = (id: string) => {
-    setAlertConfig({
-      visible: true,
+    showAlert({
       title: 'Delete Profile',
       message: 'Are you sure you want to delete this focus profile?',
       icon: '🗑️',
@@ -59,7 +64,8 @@ export const FocusProfilesScreen: React.FC = () => {
       onConfirm: () => {
         setProfiles(prev => {
           const next = prev.filter(p => p.id !== id);
-          AppStore.setFocusProfiles(next);
+          persistProfiles(next);
+          if (next.length === 0) WiFryBridge.cancelFocusProfiles().catch(() => {});
           return next;
         });
       },
@@ -69,7 +75,7 @@ export const FocusProfilesScreen: React.FC = () => {
   const toggleProfileEnabled = (id: string, enabled: boolean) => {
     setProfiles(prev => {
       const next = prev.map(p => (p.id === id ? { ...p, enabled } : p));
-      AppStore.setFocusProfiles(next);
+      persistProfiles(next);
       return next;
     });
   };
@@ -89,11 +95,69 @@ export const FocusProfilesScreen: React.FC = () => {
     setShowModal(true);
   };
 
+  const renderProfile = useCallback(({ item: profile }: { item: FocusProfile }) => (
+    <View style={[styles.profileCard, !profile.enabled && styles.profileCardDisabled]}>
+      <View style={styles.profileHeader}>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.profileName}>{profile.name || 'Unnamed Profile'}</Text>
+          <Text style={styles.profileTime}>
+            {formatTime(profile.startHour, profile.startMinute)} – {formatTime(profile.endHour, profile.endMinute)}
+          </Text>
+          <Text style={styles.profileDays}>
+            {profile.activeDays.map(d => DAYS[d]).join(' · ')}
+          </Text>
+        </View>
+        <Switch
+          value={profile.enabled}
+          onValueChange={v => toggleProfileEnabled(profile.id, v)}
+          trackColor={{ false: Colors.border, true: Colors.primaryDark }}
+          thumbColor={profile.enabled ? Colors.primary : Colors.textMuted}
+          accessibilityLabel={`Enable ${profile.name || 'profile'}`}
+        />
+      </View>
+
+      <View style={styles.profileMeta}>
+        <View style={styles.metaBadge}>
+          <Text style={styles.metaBadgeText}>
+            🔒 {profile.blockedPackages.length} app{profile.blockedPackages.length !== 1 ? 's' : ''} specified
+          </Text>
+        </View>
+      </View>
+
+      <View style={styles.profileActions}>
+        <TouchableOpacity
+          style={styles.actionEdit}
+          onPress={() => { setEditingProfile(profile); setShowModal(true); }}
+          activeOpacity={0.7}
+          accessibilityRole="button"
+          accessibilityLabel={`Edit ${profile.name || 'profile'}`}
+        >
+          <Text style={styles.actionEditText}>Edit</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={styles.actionDelete}
+          onPress={() => deleteProfile(profile.id)}
+          activeOpacity={0.7}
+          accessibilityRole="button"
+          accessibilityLabel={`Delete ${profile.name || 'profile'}`}
+        >
+          <Text style={styles.actionDeleteText}>Delete</Text>
+        </TouchableOpacity>
+      </View>
+    </View>
+  ), []);
+
   return (
     <View style={[styles.root, { paddingTop: Math.max(insets.top + 8, 44) }]}>
       <View style={styles.titleRow}>
         <Text style={styles.pageTitle}>Focus Profiles</Text>
-        <TouchableOpacity style={styles.addBtn} onPress={openNew} activeOpacity={0.8}>
+        <TouchableOpacity
+          style={styles.addBtn}
+          onPress={openNew}
+          activeOpacity={0.8}
+          accessibilityRole="button"
+          accessibilityLabel="Create new focus profile"
+        >
           <Text style={styles.addBtnText}>+ New</Text>
         </TouchableOpacity>
       </View>
@@ -102,69 +166,31 @@ export const FocusProfilesScreen: React.FC = () => {
         Automatically isolate distracting apps during scheduled time windows.
       </Text>
 
-      <ScrollView showsVerticalScrollIndicator={false}>
-        {profiles.length === 0 && (
+      <FlatList
+        data={profiles}
+        renderItem={renderProfile}
+        keyExtractor={item => item.id}
+        showsVerticalScrollIndicator={false}
+        initialNumToRender={10}
+        ListEmptyComponent={
           <View style={styles.emptyState}>
             <Text style={styles.emptyIcon}>🎯</Text>
             <Text style={styles.emptyTitle}>No Focus Profiles</Text>
             <Text style={styles.emptyDesc}>
               Create a profile to automatically block apps during your work hours.
             </Text>
-            <TouchableOpacity style={styles.emptyBtn} onPress={openNew} activeOpacity={0.8}>
+            <TouchableOpacity
+              style={styles.emptyBtn}
+              onPress={openNew}
+              activeOpacity={0.8}
+              accessibilityRole="button"
+            >
               <Text style={styles.emptyBtnText}>Create First Profile</Text>
             </TouchableOpacity>
           </View>
-        )}
-
-        {profiles.map(profile => (
-          <View key={profile.id} style={[styles.profileCard, !profile.enabled && styles.profileCardDisabled]}>
-            <View style={styles.profileHeader}>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.profileName}>{profile.name || 'Unnamed Profile'}</Text>
-                <Text style={styles.profileTime}>
-                  {formatTime(profile.startHour, profile.startMinute)} – {formatTime(profile.endHour, profile.endMinute)}
-                </Text>
-                <Text style={styles.profileDays}>
-                  {profile.activeDays.map(d => DAYS[d]).join(' · ')}
-                </Text>
-              </View>
-              <Switch
-                value={profile.enabled}
-                onValueChange={v => toggleProfileEnabled(profile.id, v)}
-                trackColor={{ false: Colors.border, true: Colors.primaryDark }}
-                thumbColor={profile.enabled ? Colors.primary : Colors.textMuted}
-              />
-            </View>
-
-            <View style={styles.profileMeta}>
-              <View style={styles.metaBadge}>
-                <Text style={styles.metaBadgeText}>
-                  🔒 {profile.blockedPackages.length} app{profile.blockedPackages.length !== 1 ? 's' : ''} specified
-                </Text>
-              </View>
-            </View>
-
-            <View style={styles.profileActions}>
-              <TouchableOpacity
-                style={styles.actionEdit}
-                onPress={() => { setEditingProfile(profile); setShowModal(true); }}
-                activeOpacity={0.7}
-              >
-                <Text style={styles.actionEditText}>Edit</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={styles.actionDelete}
-                onPress={() => deleteProfile(profile.id)}
-                activeOpacity={0.7}
-              >
-                <Text style={styles.actionDeleteText}>Delete</Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-        ))}
-
-        <View style={{ height: 100 }} />
-      </ScrollView>
+        }
+        contentContainerStyle={{ paddingBottom: 100 }}
+      />
 
       {/* ── Edit Modal ── */}
       {editingProfile && (
@@ -175,7 +201,6 @@ export const FocusProfilesScreen: React.FC = () => {
           onCancel={() => { setShowModal(false); setEditingProfile(null); }}
         />
       )}
-      <ThemedAlertModal config={alertConfig} onClose={() => setAlertConfig(prev => ({ ...prev, visible: false }))} />
     </View>
   );
 };
@@ -191,15 +216,11 @@ interface ModalProps {
 
 const ProfileEditModal: React.FC<ModalProps> = ({ profile, visible, onSave, onCancel }) => {
   const insets = useSafeAreaInsets();
+  const { showAlert } = useAlert();
   const [draft, setDraft] = useState<FocusProfile>({ ...profile });
   const [installedApps, setInstalledApps] = useState<InstalledApp[]>([]);
   const [loadingApps, setLoadingApps] = useState(true);
   const [appSearch, setAppSearch] = useState('');
-  const [alertConfig, setAlertConfig] = useState<AlertConfig>({
-    visible: false,
-    title: '',
-    message: '',
-  });
 
   useEffect(() => {
     let isMounted = true;
@@ -237,8 +258,7 @@ const ProfileEditModal: React.FC<ModalProps> = ({ profile, visible, onSave, onCa
 
   const handleSave = () => {
     if (!draft.name.trim()) {
-      setAlertConfig({
-        visible: true,
+      showAlert({
         title: 'Name Required',
         message: 'Please give this focus profile a name.',
         icon: '⚠️',
@@ -255,138 +275,160 @@ const ProfileEditModal: React.FC<ModalProps> = ({ profile, visible, onSave, onCa
       a.packageName.toLowerCase().includes(appSearch.toLowerCase()),
   );
 
+  const renderApp = useCallback(({ item: app }: { item: InstalledApp }) => {
+    const selected = draft.blockedPackages.includes(app.packageName);
+    return (
+      <TouchableOpacity
+        style={[modalStyles.appItemRow, selected && modalStyles.appItemRowSelected]}
+        onPress={() => toggleAppInProfile(app.packageName)}
+        activeOpacity={0.75}
+        accessibilityRole="checkbox"
+        accessibilityState={{ checked: selected }}
+        accessibilityLabel={app.appName}
+      >
+        <View style={{ flex: 1 }}>
+          <Text style={modalStyles.appNameText}>{app.appName}</Text>
+          <Text style={modalStyles.appPkgText}>{app.packageName}</Text>
+        </View>
+        <Switch
+          value={selected}
+          onValueChange={() => toggleAppInProfile(app.packageName)}
+          trackColor={{ false: Colors.border, true: Colors.dangerDark }}
+          thumbColor={selected ? Colors.danger : Colors.textMuted}
+          accessibilityLabel={`Block ${app.appName}`}
+        />
+      </TouchableOpacity>
+    );
+  }, [draft.blockedPackages]);
+
   return (
     <Modal visible={visible} animationType="slide" presentationStyle="fullScreen">
       <View style={modalStyles.root}>
         {/* Top Header bar with safe area inset */}
         <View style={[modalStyles.header, { paddingTop: Math.max(insets.top + 8, 24) }]}>
           <Text style={modalStyles.title}>Configure Focus Profile</Text>
-          <Text style={modalStyles.subtitle}>Set quiet hours & app blocklists</Text>
+          <Text style={modalStyles.subtitle}>Set quiet hours &amp; app blocklists</Text>
         </View>
 
-        <ScrollView style={modalStyles.body} showsVerticalScrollIndicator={false}>
-          {/* PROFILE NAME */}
-          <Text style={modalStyles.label}>PROFILE NAME</Text>
-          <TextInput
-            style={modalStyles.input}
-            value={draft.name}
-            onChangeText={name => setDraft(p => ({ ...p, name }))}
-            placeholder="e.g. Deep Work Block"
-            placeholderTextColor={Colors.textMuted}
-          />
+        <FlatList
+          data={filteredApps}
+          renderItem={renderApp}
+          keyExtractor={item => item.packageName}
+          initialNumToRender={15}
+          maxToRenderPerBatch={10}
+          windowSize={5}
+          showsVerticalScrollIndicator={false}
+          ListHeaderComponent={
+            <>
+              {/* PROFILE NAME */}
+              <Text style={modalStyles.label}>PROFILE NAME</Text>
+              <TextInput
+                style={modalStyles.input}
+                value={draft.name}
+                onChangeText={name => setDraft(p => ({ ...p, name }))}
+                placeholder="e.g. Deep Work Block"
+                placeholderTextColor={Colors.textMuted}
+                accessibilityLabel="Profile name"
+              />
 
-          {/* ACTIVE DAYS */}
-          <Text style={modalStyles.label}>ACTIVE DAYS</Text>
-          <View style={modalStyles.dayRow}>
-            {DAYS.map((d, i) => (
-              <TouchableOpacity
-                key={d}
-                style={[modalStyles.dayChip, draft.activeDays.includes(i) && modalStyles.dayChipActive]}
-                onPress={() => toggleDay(i)}
-                activeOpacity={0.7}
-              >
-                <Text style={[modalStyles.dayText, draft.activeDays.includes(i) && modalStyles.dayTextActive]}>
-                  {d}
-                </Text>
-              </TouchableOpacity>
-            ))}
-          </View>
-
-          {/* TIME WINDOW (24 Hours) */}
-          <Text style={modalStyles.label}>TIME WINDOW (24-HOUR SELECTOR)</Text>
-          <View style={modalStyles.timeRow}>
-            <View style={modalStyles.timePicker}>
-              <Text style={modalStyles.timeLabel}>Start Hour ({draft.startHour.toString().padStart(2, '0')}:00)</Text>
-              <View style={modalStyles.hourRow}>
-                {Array.from({ length: 24 }, (_, i) => i).map(h => (
+              {/* ACTIVE DAYS */}
+              <Text style={modalStyles.label}>ACTIVE DAYS</Text>
+              <View style={modalStyles.dayRow}>
+                {DAYS.map((d, i) => (
                   <TouchableOpacity
-                    key={h}
-                    style={[modalStyles.hourChip, draft.startHour === h && modalStyles.hourChipActive]}
-                    onPress={() => setDraft(p => ({ ...p, startHour: h }))}
+                    key={d}
+                    style={[modalStyles.dayChip, draft.activeDays.includes(i) && modalStyles.dayChipActive]}
+                    onPress={() => toggleDay(i)}
                     activeOpacity={0.7}
+                    accessibilityRole="checkbox"
+                    accessibilityState={{ checked: draft.activeDays.includes(i) }}
+                    accessibilityLabel={d}
                   >
-                    <Text style={[modalStyles.hourText, draft.startHour === h && modalStyles.hourTextActive]}>
-                      {h.toString().padStart(2, '0')}:00
+                    <Text style={[modalStyles.dayText, draft.activeDays.includes(i) && modalStyles.dayTextActive]}>
+                      {d}
                     </Text>
                   </TouchableOpacity>
                 ))}
               </View>
-            </View>
-            <View style={modalStyles.timePicker}>
-              <Text style={modalStyles.timeLabel}>End Hour ({draft.endHour.toString().padStart(2, '0')}:00)</Text>
-              <View style={modalStyles.hourRow}>
-                {Array.from({ length: 24 }, (_, i) => i).map(h => (
-                  <TouchableOpacity
-                    key={h}
-                    style={[modalStyles.hourChip, draft.endHour === h && modalStyles.hourChipActive]}
-                    onPress={() => setDraft(p => ({ ...p, endHour: h }))}
-                    activeOpacity={0.7}
-                  >
-                    <Text style={[modalStyles.hourText, draft.endHour === h && modalStyles.hourTextActive]}>
-                      {h.toString().padStart(2, '0')}:00
-                    </Text>
-                  </TouchableOpacity>
-                ))}
+
+              {/* TIME WINDOW */}
+              <Text style={modalStyles.label}>TIME WINDOW (24-HOUR SELECTOR)</Text>
+              <View style={modalStyles.timeRow}>
+                <View style={modalStyles.timePicker}>
+                  <Text style={modalStyles.timeLabel}>Start Hour ({draft.startHour.toString().padStart(2, '0')}:00)</Text>
+                  <View style={modalStyles.hourRow}>
+                    {Array.from({ length: 24 }, (_, i) => i).map(h => (
+                      <TouchableOpacity
+                        key={h}
+                        style={[modalStyles.hourChip, draft.startHour === h && modalStyles.hourChipActive]}
+                        onPress={() => setDraft(p => ({ ...p, startHour: h }))}
+                        activeOpacity={0.7}
+                        accessibilityRole="radio"
+                        accessibilityState={{ selected: draft.startHour === h }}
+                        accessibilityLabel={`${h}:00`}
+                      >
+                        <Text style={[modalStyles.hourText, draft.startHour === h && modalStyles.hourTextActive]}>
+                          {h.toString().padStart(2, '0')}:00
+                        </Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                </View>
+                <View style={modalStyles.timePicker}>
+                  <Text style={modalStyles.timeLabel}>End Hour ({draft.endHour.toString().padStart(2, '0')}:00)</Text>
+                  <View style={modalStyles.hourRow}>
+                    {Array.from({ length: 24 }, (_, i) => i).map(h => (
+                      <TouchableOpacity
+                        key={h}
+                        style={[modalStyles.hourChip, draft.endHour === h && modalStyles.hourChipActive]}
+                        onPress={() => setDraft(p => ({ ...p, endHour: h }))}
+                        activeOpacity={0.7}
+                        accessibilityRole="radio"
+                        accessibilityState={{ selected: draft.endHour === h }}
+                        accessibilityLabel={`${h}:00`}
+                      >
+                        <Text style={[modalStyles.hourText, draft.endHour === h && modalStyles.hourTextActive]}>
+                          {h.toString().padStart(2, '0')}:00
+                        </Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                </View>
               </View>
-            </View>
-          </View>
 
-          {/* APPS TO ISOLATE FOR THIS PROFILE */}
-          <View style={modalStyles.sectionHeaderRow}>
-            <Text style={modalStyles.labelInline}>APPS TO ISOLATE FOR THIS PROFILE</Text>
-            <View style={modalStyles.selectedBadge}>
-              <Text style={modalStyles.selectedBadgeText}>
-                {draft.blockedPackages.length} selected
-              </Text>
-            </View>
-          </View>
+              {/* APPS TO ISOLATE */}
+              <View style={modalStyles.sectionHeaderRow}>
+                <Text style={modalStyles.labelInline}>APPS TO ISOLATE FOR THIS PROFILE</Text>
+                <View style={modalStyles.selectedBadge}>
+                  <Text style={modalStyles.selectedBadgeText}>{draft.blockedPackages.length} selected</Text>
+                </View>
+              </View>
 
-          <TextInput
-            style={modalStyles.searchInput}
-            placeholder="Search apps for this profile…"
-            placeholderTextColor={Colors.textMuted}
-            value={appSearch}
-            onChangeText={setAppSearch}
-          />
+              <TextInput
+                style={modalStyles.searchInput}
+                placeholder="Search apps for this profile…"
+                placeholderTextColor={Colors.textMuted}
+                value={appSearch}
+                onChangeText={setAppSearch}
+                accessibilityLabel="Search apps"
+              />
 
-          {loadingApps ? (
-            <ActivityIndicator size="small" color={Colors.primary} style={{ marginVertical: 20 }} />
-          ) : (
-            <View style={modalStyles.appListContainer}>
-              {filteredApps.slice(0, 40).map(app => {
-                const selected = draft.blockedPackages.includes(app.packageName);
-                return (
-                  <TouchableOpacity
-                    key={app.packageName}
-                    style={[modalStyles.appItemRow, selected && modalStyles.appItemRowSelected]}
-                    onPress={() => toggleAppInProfile(app.packageName)}
-                    activeOpacity={0.75}
-                  >
-                    <View style={{ flex: 1 }}>
-                      <Text style={modalStyles.appNameText}>{app.appName}</Text>
-                      <Text style={modalStyles.appPkgText}>{app.packageName}</Text>
-                    </View>
-                    <Switch
-                      value={selected}
-                      onValueChange={() => toggleAppInProfile(app.packageName)}
-                      trackColor={{ false: Colors.border, true: Colors.dangerDark }}
-                      thumbColor={selected ? Colors.danger : Colors.textMuted}
-                    />
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
-          )}
+              {loadingApps && (
+                <ActivityIndicator size="small" color={Colors.primary} style={{ marginVertical: 20 }} />
+              )}
+            </>
+          }
+          contentContainerStyle={{ paddingHorizontal: Spacing.lg, paddingBottom: 120 }}
+        />
 
-          <View style={{ height: 120 }} />
-        </ScrollView>
-
-        {/* Sticky Action Footer Bar at Bottom */}
+        {/* Sticky Action Footer */}
         <View style={[modalStyles.footer, { paddingBottom: Math.max(insets.bottom + 12, 16) }]}>
           <TouchableOpacity
             style={modalStyles.footerBtnCancel}
             onPress={onCancel}
             activeOpacity={0.8}
+            accessibilityRole="button"
+            accessibilityLabel="Cancel"
           >
             <Text style={modalStyles.footerBtnCancelText}>Cancel</Text>
           </TouchableOpacity>
@@ -395,12 +437,12 @@ const ProfileEditModal: React.FC<ModalProps> = ({ profile, visible, onSave, onCa
             style={modalStyles.footerBtnSave}
             onPress={handleSave}
             activeOpacity={0.85}
+            accessibilityRole="button"
+            accessibilityLabel="Save profile"
           >
             <Text style={modalStyles.footerBtnSaveText}>Save Profile</Text>
           </TouchableOpacity>
         </View>
-
-        <ThemedAlertModal config={alertConfig} onClose={() => setAlertConfig(prev => ({ ...prev, visible: false }))} />
       </View>
     </Modal>
   );
@@ -446,7 +488,6 @@ const modalStyles = StyleSheet.create({
   },
   title: { color: Colors.textPrimary, fontSize: Typography.fontSizes.xl, fontWeight: Typography.fontWeights.extrabold },
   subtitle: { color: Colors.textSecondary, fontSize: Typography.fontSizes.xs, marginTop: 2 },
-  body: { paddingHorizontal: Spacing.lg },
   label: { color: Colors.textMuted, fontSize: Typography.fontSizes.xs, fontWeight: Typography.fontWeights.bold, letterSpacing: 1.2, marginBottom: 8, marginTop: Spacing.lg },
   sectionHeaderRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: Spacing.lg, marginBottom: 8 },
   labelInline: { color: Colors.textMuted, fontSize: Typography.fontSizes.xs, fontWeight: Typography.fontWeights.bold, letterSpacing: 1.2 },
@@ -467,13 +508,10 @@ const modalStyles = StyleSheet.create({
   hourChipActive: { borderColor: Colors.primary, backgroundColor: Colors.primaryGlow },
   hourText: { color: Colors.textMuted, fontSize: Typography.fontSizes.xs },
   hourTextActive: { color: Colors.primary, fontWeight: Typography.fontWeights.bold },
-  appListContainer: { gap: 6, marginTop: 4 },
-  appItemRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: Colors.bgCard, padding: 12, borderRadius: Radius.md, borderWidth: 1, borderColor: Colors.border },
+  appItemRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: Colors.bgCard, padding: 12, borderRadius: Radius.md, borderWidth: 1, borderColor: Colors.border, marginBottom: 6 },
   appItemRowSelected: { borderColor: Colors.danger, backgroundColor: Colors.dangerBg },
   appNameText: { color: Colors.textPrimary, fontSize: Typography.fontSizes.sm, fontWeight: Typography.fontWeights.semibold },
   appPkgText: { color: Colors.textMuted, fontSize: 10, marginTop: 1 },
-
-  // Sticky Action Footer
   footer: {
     flexDirection: 'row',
     gap: 12,

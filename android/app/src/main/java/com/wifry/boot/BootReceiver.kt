@@ -6,10 +6,11 @@ import android.content.Intent
 import androidx.core.content.ContextCompat
 import com.wifry.alarm.NetworkWatcherService
 import com.wifry.firewall.LocalFirewallService
+import com.wifry.focus.FocusProfileModule
 
 /**
- * Automatically restores active Firewall Tunnel and Network Sentinel services
- * on device boot or application update — unless explicitly toggled off by the user.
+ * Automatically restores active Firewall Tunnel, Network Sentinel, and Focus Profile
+ * schedules on device boot or application update — unless explicitly toggled off by the user.
  */
 class BootReceiver : BroadcastReceiver() {
 
@@ -50,6 +51,10 @@ class BootReceiver : BroadcastReceiver() {
                     e.printStackTrace()
                 }
             }
+
+            // 3. Re-schedule Focus Profile AlarmManager triggers
+            FocusProfileModule.rescheduleAll(context)
         }
     }
 }
+

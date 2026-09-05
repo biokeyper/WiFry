@@ -1,6 +1,6 @@
-import { NativeModules } from 'react-native';
+import { NativeModules, NativeEventEmitter } from 'react-native';
 
-const { FirewallModule, ConnectionMonitorModule, AppInventoryModule, PermissionModule } = NativeModules;
+const { FirewallModule, ConnectionMonitorModule, AppInventoryModule, PermissionModule, FocusProfileModule } = NativeModules;
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -9,6 +9,7 @@ export interface InstalledApp {
   appName: string;
   isSystemApp: boolean;
   isGame: boolean;
+  /** file:// URI to a cached 48×48 icon PNG, or empty string on failure */
   iconBase64: string;
 }
 
@@ -27,6 +28,39 @@ export interface PermissionStatus {
   canScheduleExactAlarms: boolean;
   canDrawOverlays: boolean;
 }
+
+export interface ConnectionEvent {
+  connected: boolean;
+}
+
+// ─── Event Emitter ────────────────────────────────────────────────────────────
+
+/**
+ * Subscribe to native→JS connection events emitted by NetworkWatcherService.
+ *
+ * Events:
+ *   onConnectionStateChange — initial state on service start
+ *   onConnectionLost        — internet dropped
+ *   onConnectionRestored    — internet came back
+ *
+ * Returns an unsubscribe function; call it in useEffect cleanup.
+ *
+ * @example
+ *   useEffect(() => {
+ *     return WiFryBridge.onConnectionChange('onConnectionLost', e => {
+ *       console.log('lost at', Date.now());
+ *     });
+ *   }, []);
+ */
+export const onConnectionChange = (
+  event: 'onConnectionLost' | 'onConnectionRestored' | 'onConnectionStateChange',
+  handler: (e: ConnectionEvent) => void,
+): (() => void) => {
+  // ConnectionMonitorModule is the native module that wraps NetworkWatcherService
+  const emitter = new NativeEventEmitter(ConnectionMonitorModule);
+  const sub = emitter.addListener(event, handler);
+  return () => sub.remove();
+};
 
 // ─── WiFry Native Bridge ───────────────────────────────────────────────────────
 
@@ -83,6 +117,23 @@ export const WiFryBridge = {
    */
   getInstalledApps: (includeSystem = false): Promise<InstalledApp[]> =>
     AppInventoryModule.getInstalledApplications(includeSystem),
+
+  // ── Focus Profiles ────────────────────────────────────────────────────────
+
+  /**
+   * Persist focus profiles and schedule/cancel AlarmManager triggers natively.
+   * Call this whenever profiles are created, updated, or deleted.
+   */
+  syncFocusProfiles: (profiles: object[]): Promise<boolean> =>
+    FocusProfileModule
+      ? FocusProfileModule.syncProfiles(JSON.stringify(profiles))
+      : Promise.resolve(true),
+
+  /** Cancel all focus profile alarms (e.g. when all profiles deleted). */
+  cancelFocusProfiles: (): Promise<boolean> =>
+    FocusProfileModule
+      ? FocusProfileModule.cancelAll()
+      : Promise.resolve(true),
 
   // ── Permissions ───────────────────────────────────────────────────────────
 

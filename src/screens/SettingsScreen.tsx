@@ -13,7 +13,10 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AppStore } from '../store/appStore';
 import { WiFryBridge } from '../native/WiFryBridge';
 import { Colors, Typography, Spacing, Radius } from '../styles/theme';
-import { ThemedAlertModal, AlertConfig } from '../components/ThemedAlert';
+import { useAlert } from '../components/AlertProvider';
+
+// Read version from package.json to stay in sync automatically
+const APP_VERSION: string = require('../../package.json').version;
 
 interface DeveloperApp {
   name: string;
@@ -32,7 +35,7 @@ const DEVELOPER_APPS: DeveloperApp[] = [
   {
     name: 'Salama Msichana',
     url: 'https://play.google.com/store/apps/details?id=com.biokeyper.salama',
-    description: 'Women’s safety & emergency response utility',
+    description: 'Women's safety & emergency response utility',
     icon: '🛡️',
   },
   {
@@ -51,22 +54,54 @@ const DEVELOPER_APPS: DeveloperApp[] = [
 
 export const SettingsScreen: React.FC = () => {
   const insets = useSafeAreaInsets();
+  const { showAlert } = useAlert();
+
   const [alertOnLost, setAlertOnLost] = useState(() => AppStore.getAlertOnLost());
   const [alertOnRestored, setAlertOnRestored] = useState(() => AppStore.getAlertOnRestored());
   const [debounceMs, setDebounceMs] = useState(() => AppStore.getDebounceMs());
   const [showSystemApps, setShowSystemApps] = useState(() => AppStore.getShowSystemApps());
 
-  const [alertConfig, setAlertConfig] = useState<AlertConfig>({
-    visible: false,
-    title: '',
-    message: '',
-  });
-
   const debounceOptions = [1500, 3000, 3500, 5000, 8000, 10000];
 
+  /** Push updated config to the running Sentinel service if it's active */
+  const pushSentinelConfig = async (
+    newLost: boolean,
+    newRestored: boolean,
+    newDebounce: number,
+  ) => {
+    if (AppStore.getSentinelEnabled()) {
+      try {
+        await WiFryBridge.updateMonitoringConfig({
+          alertOnLost: newLost,
+          alertOnRestored: newRestored,
+          debounceMs: newDebounce,
+        });
+      } catch {
+        // Sentinel not running — no-op
+      }
+    }
+  };
+
+  const handleAlertOnLostChange = async (v: boolean) => {
+    setAlertOnLost(v);
+    AppStore.setAlertOnLost(v);
+    await pushSentinelConfig(v, alertOnRestored, debounceMs);
+  };
+
+  const handleAlertOnRestoredChange = async (v: boolean) => {
+    setAlertOnRestored(v);
+    AppStore.setAlertOnRestored(v);
+    await pushSentinelConfig(alertOnLost, v, debounceMs);
+  };
+
+  const handleDebounceChange = async (ms: number) => {
+    setDebounceMs(ms);
+    AppStore.setDebounceMs(ms);
+    await pushSentinelConfig(alertOnLost, alertOnRestored, ms);
+  };
+
   const requestBatteryOptimization = () => {
-    setAlertConfig({
-      visible: true,
+    showAlert({
       title: 'Battery Optimization',
       message:
         'WiFry needs to be excluded from battery optimization to ensure alarms fire reliably even when the phone is in deep sleep. Tap Open Settings to grant this permission.',
@@ -83,17 +118,26 @@ export const SettingsScreen: React.FC = () => {
     });
   };
 
-  const openAppStoreLink = async (url: string) => {
-    try {
-      const supported = await Linking.canOpenURL(url);
-      if (supported) {
-        await Linking.openURL(url);
-      } else {
-        await Linking.openURL(url);
-      }
-    } catch {
-      await Linking.openURL(url);
-    }
+  const openOemAutoStartSettings = () => {
+    showAlert({
+      title: 'OEM Auto-Start Settings',
+      message:
+        'On some phones (Xiaomi, Samsung, Oppo, Vivo), the system disables background services from auto-starting after a reboot. Open App Settings and look for "Auto-start" or "Background activity" to whitelist WiFry.',
+      icon: '🔋',
+      cancelText: 'Cancel',
+      confirmText: 'Open App Settings',
+      onConfirm: async () => {
+        try {
+          await WiFryBridge.openAppSettings();
+        } catch {
+          Linking.openSettings();
+        }
+      },
+    });
+  };
+
+  const openAppStoreLink = (url: string) => {
+    Linking.openURL(url).catch(() => {});
   };
 
   return (
@@ -111,12 +155,11 @@ export const SettingsScreen: React.FC = () => {
             </View>
             <Switch
               value={alertOnLost}
-              onValueChange={v => {
-                setAlertOnLost(v);
-                AppStore.setAlertOnLost(v);
-              }}
+              onValueChange={handleAlertOnLostChange}
               trackColor={{ false: Colors.border, true: Colors.dangerDark }}
               thumbColor={alertOnLost ? Colors.danger : Colors.textMuted}
+              accessibilityLabel="Alarm on disconnect"
+              accessibilityRole="switch"
             />
           </View>
           <View style={[styles.row, styles.rowBorderTop]}>
@@ -126,12 +169,11 @@ export const SettingsScreen: React.FC = () => {
             </View>
             <Switch
               value={alertOnRestored}
-              onValueChange={v => {
-                setAlertOnRestored(v);
-                AppStore.setAlertOnRestored(v);
-              }}
+              onValueChange={handleAlertOnRestoredChange}
               trackColor={{ false: Colors.border, true: Colors.successDark }}
               thumbColor={alertOnRestored ? Colors.success : Colors.textMuted}
+              accessibilityLabel="Alarm on reconnect"
+              accessibilityRole="switch"
             />
           </View>
         </View>
@@ -147,10 +189,10 @@ export const SettingsScreen: React.FC = () => {
               <TouchableOpacity
                 key={ms}
                 style={[styles.chip, debounceMs === ms && styles.chipActive]}
-                onPress={() => {
-                  setDebounceMs(ms);
-                  AppStore.setDebounceMs(ms);
-                }}
+                onPress={() => handleDebounceChange(ms)}
+                accessibilityRole="radio"
+                accessibilityState={{ selected: debounceMs === ms }}
+                accessibilityLabel={`${ms >= 1000 ? `${ms / 1000} seconds` : `${ms} milliseconds`} debounce`}
               >
                 <Text style={[styles.chipText, debounceMs === ms && styles.chipTextActive]}>
                   {ms >= 1000 ? `${ms / 1000}s` : `${ms}ms`}
@@ -176,25 +218,48 @@ export const SettingsScreen: React.FC = () => {
               }}
               trackColor={{ false: Colors.border, true: Colors.primaryDark }}
               thumbColor={showSystemApps ? Colors.primary : Colors.textMuted}
+              accessibilityLabel="Show system apps"
+              accessibilityRole="switch"
             />
           </View>
         </View>
 
         {/* ── Battery ── */}
-        <Text style={styles.sectionLabel}>BATTERY & RELIABILITY</Text>
+        <Text style={styles.sectionLabel}>BATTERY &amp; RELIABILITY</Text>
         <View style={styles.card}>
           <Text style={styles.rowDesc}>
             Some OEM Android versions (Samsung, Xiaomi, OnePlus) aggressively kill background services. Exclude WiFry from battery optimization for 100% alarm reliability.
           </Text>
-          <TouchableOpacity style={styles.actionBtn} onPress={requestBatteryOptimization}>
+          <TouchableOpacity
+            style={styles.actionBtn}
+            onPress={requestBatteryOptimization}
+            accessibilityRole="button"
+            accessibilityLabel="Open battery optimization settings"
+          >
             <Text style={styles.actionBtnText}>⚡  Open Battery Settings</Text>
+          </TouchableOpacity>
+        </View>
+
+        {/* ── OEM Auto-Start ── */}
+        <Text style={styles.sectionLabel}>BACKGROUND RELIABILITY (OEM)</Text>
+        <View style={styles.card}>
+          <Text style={styles.rowDesc}>
+            Xiaomi (MIUI), Oppo (ColorOS), Samsung (One UI), and Vivo (FunTouch) disable third-party services from starting after reboot by default. WiFry won't restore automatically after a restart unless you whitelist it in your phone's auto-start manager.
+          </Text>
+          <TouchableOpacity
+            style={[styles.actionBtn, { marginTop: 12 }]}
+            onPress={openOemAutoStartSettings}
+            accessibilityRole="button"
+            accessibilityLabel="Open app settings for auto-start whitelist"
+          >
+            <Text style={styles.actionBtnText}>🔋  Open App Settings</Text>
           </TouchableOpacity>
         </View>
 
         {/* ── About ── */}
         <Text style={styles.sectionLabel}>ABOUT</Text>
         <View style={styles.card}>
-          <Text style={styles.rowTitle}>WiFry v1.0.0</Text>
+          <Text style={styles.rowTitle}>WiFry v{APP_VERSION}</Text>
           <Text style={styles.rowDesc}>Zero-server on-device network guardian.</Text>
           <Text style={[styles.rowDesc, { marginTop: 8 }]}>
             All firewall operations are 100% on-device. No traffic is routed to external servers. No analytics. No account required.
@@ -221,7 +286,7 @@ export const SettingsScreen: React.FC = () => {
           <View style={styles.bulletRow}>
             <Text style={styles.bulletIcon}>🎯</Text>
             <Text style={styles.bulletText}>
-              <Text style={styles.boldText}>Focus & Game Sanctuary:</Text> Create customized schedules or auto-isolate games for quiet, uninterrupted focus.
+              <Text style={styles.boldText}>Focus &amp; Game Sanctuary:</Text> Create customized schedules or auto-isolate games for quiet, uninterrupted focus.
             </Text>
           </View>
 
@@ -239,6 +304,9 @@ export const SettingsScreen: React.FC = () => {
               style={[styles.appRow, index > 0 && styles.rowBorderTop]}
               onPress={() => openAppStoreLink(app.url)}
               activeOpacity={0.7}
+              accessibilityRole="link"
+              accessibilityLabel={`${app.name} on Play Store`}
+              accessibilityHint={app.description}
             >
               <View style={styles.appIconBg}>
                 <Text style={styles.appIconText}>{app.icon}</Text>
@@ -258,12 +326,6 @@ export const SettingsScreen: React.FC = () => {
 
         <View style={{ height: 120 }} />
       </ScrollView>
-
-      {/* Themed Alert Dialog */}
-      <ThemedAlertModal
-        config={alertConfig}
-        onClose={() => setAlertConfig(prev => ({ ...prev, visible: false }))}
-      />
     </View>
   );
 };
@@ -364,7 +426,6 @@ const styles = StyleSheet.create({
     fontWeight: Typography.fontWeights.bold,
     fontSize: Typography.fontSizes.base,
   },
-  // About section enhancements
   aboutDivider: {
     height: 1,
     backgroundColor: Colors.border,
@@ -413,7 +474,6 @@ const styles = StyleSheet.create({
     fontWeight: Typography.fontWeights.bold,
     textAlign: 'center',
   },
-  // Other apps section
   appRow: {
     flexDirection: 'row',
     alignItems: 'center',
