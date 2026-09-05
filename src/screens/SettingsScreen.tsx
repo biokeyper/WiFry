@@ -35,7 +35,7 @@ const DEVELOPER_APPS: DeveloperApp[] = [
   {
     name: 'Salama Msichana',
     url: 'https://play.google.com/store/apps/details?id=com.biokeyper.salama',
-    description: 'Women's safety & emergency response utility',
+    description: "Women's safety & emergency response utility",
     icon: '🛡️',
   },
   {
