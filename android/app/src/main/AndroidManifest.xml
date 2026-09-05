@@ -15,6 +15,7 @@
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <!-- Querying installed applications -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
@@ -73,6 +74,17 @@
         android:name=".alarm.NetworkWatcherService"
         android:foregroundServiceType="mediaPlayback"
         android:exported="false" />
+
+      <!-- Boot Receiver for Auto-Restoring Services on Device Startup -->
+      <receiver
+        android:name=".boot.BootReceiver"
+        android:exported="true"
+        android:enabled="true">
+        <intent-filter>
+            <action android:name="android.intent.action.BOOT_COMPLETED" />
+            <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+        </intent-filter>
+      </receiver>
 
     </application>
 </manifest>

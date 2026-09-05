@@ -27,7 +27,7 @@ Unlike traditional firewalls or VPNs, **all filtering happens 100% locally on yo
 
 ### 📡 Network Sentinel Connection Alarm
 - **Real-Time Connectivity Monitoring**: Sound an immediate, high-priority alarm the exact moment your Wi-Fi or cellular internet drops or restores.
-- **Silent & DND Bypass**: Uses Android `AlarmManager` and full-screen lockscreen overlay (`AlarmDismissActivity`) to ensure critical alarms fire even when your phone is in deep sleep or silent mode.
+- **Silent & DND Bypass**: Uses Android `AlarmManager` and full-screen lockscreen overlay (`AlarmDismissActivity`) with squircle action controls to ensure critical alarms fire even when your phone is in deep sleep or silent mode.
 - **Customizable Debounce**: Configure delay windows (1.5s – 10s) to eliminate false alarms from momentary signal drops.
 
 ### 🎯 Focus Profiles & Game Sanctuary
@@ -37,6 +37,7 @@ Unlike traditional firewalls or VPNs, **all filtering happens 100% locally on yo
 
 ### 🔒 Privacy & Reliability First
 - **Zero Data Collection**: No user tracking, no sign-ups, no remote telemetry.
+- **Background Service Persistence**: Native `SharedPreferences` state persistence, `START_STICKY` foreground services, swipe-away restart handling (`onTaskRemoved`), and `BootReceiver` to auto-resume active Firewall and Sentinel services on device startup (unless explicitly toggled off by user).
 - **Battery Optimization Helper**: Built-in permission guide to exclude WiFry from OEM battery killers (Samsung, Xiaomi, OnePlus) for 100% background alarm reliability.
 - **Custom Cyber Theme**: Dark cyber-sentinel UI styling with consistent themed alerts and modals.
 
@@ -47,9 +48,10 @@ Unlike traditional firewalls or VPNs, **all filtering happens 100% locally on yo
 - **Frontend**: React Native & TypeScript
 - **Styling & Navigation**: Custom Cyber Design Tokens (`src/styles/theme.ts`), React Navigation, `react-native-safe-area-context`
 - **Native Android Engine (Kotlin)**:
-  - `LocalFirewallService.kt`: Local `VpnService` blackhole interface (`10.1.1.1/32`) that drops packet routing for disallowed apps.
-  - `NetworkWatcherService.kt`: Dual-stage network connection verification (NetworkCapabilities + TCP socket test to `1.1.1.1:53`).
-  - `AlarmDismissActivity.kt`: Full-screen lockscreen alarm dismissal overlay.
+  - `LocalFirewallService.kt`: Local `VpnService` blackhole interface (`10.222.0.1/32`) that drops packet routing for disallowed apps with `SharedPreferences` persistence and `START_STICKY` auto-restart.
+  - `NetworkWatcherService.kt`: Dual-stage network connection verification (NetworkCapabilities + TCP socket test to `1.1.1.1:53`) with partial CPU `WakeLock` and background persistence.
+  - `AlarmDismissActivity.kt`: Full-screen lockscreen alarm dismissal overlay styled with smooth squircle rounded action buttons.
+  - `BootReceiver.kt`: Automatically restores active Firewall and Sentinel services on system reboot (unless toggled off).
   - `AppInventoryModule.kt`: Package scanning & category detection (`ApplicationInfo.CATEGORY_GAME`).
   - `PermissionModule.kt`: Native permission inspector (`POST_NOTIFICATIONS`, `VpnService`, `SCHEDULE_EXACT_ALARM`, Doze Battery Exclusions).
 

@@ -5,6 +5,7 @@ import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
@@ -14,7 +15,8 @@ import android.widget.*
 
 /**
  * Full-screen Activity that displays over the lock screen when a network
- * state alarm is triggered. Provides DISMISS and 5-MINUTE SNOOZE controls.
+ * state alarm is triggered. Provides DISMISS and 5-MINUTE SNOOZE controls
+ * with modern squircle rounded buttons.
  */
 class AlarmDismissActivity : Activity() {
 
@@ -40,6 +42,15 @@ class AlarmDismissActivity : Activity() {
             )
         }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    private fun createSquircleBackground(colorInt: Int, cornerRadiusDp: Float = 20f): GradientDrawable {
+        val density = resources.displayMetrics.density
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = cornerRadiusDp * density
+            setColor(colorInt)
+        }
     }
 
     private fun buildOverlayUI() {
@@ -88,12 +99,14 @@ class AlarmDismissActivity : Activity() {
             gravity = Gravity.CENTER
         }
 
+        val dismissColor = if (isLost) Color.parseColor("#DC2626") else Color.parseColor("#16A34A")
         val dismissBtn = Button(this).apply {
             text = "🔕 DISMISS"
             textSize = 14f
             setTextColor(Color.WHITE)
-            setBackgroundColor(if (isLost) Color.parseColor("#DC2626") else Color.parseColor("#16A34A"))
-            setPadding(36, 20, 36, 20)
+            background = createSquircleBackground(dismissColor, 20f)
+            stateListAnimator = null
+            setPadding(40, 24, 40, 24)
         }
         dismissBtn.setOnClickListener {
             val dismissIntent = Intent(this, NetworkWatcherService::class.java).apply {
@@ -107,8 +120,9 @@ class AlarmDismissActivity : Activity() {
             text = "💤 SNOOZE (5M)"
             textSize = 14f
             setTextColor(Color.parseColor("#F8FAFC"))
-            setBackgroundColor(Color.parseColor("#334155"))
-            setPadding(36, 20, 36, 20)
+            background = createSquircleBackground(Color.parseColor("#334155"), 20f)
+            stateListAnimator = null
+            setPadding(40, 24, 40, 24)
         }
         snoozeBtn.setOnClickListener {
             val snoozeIntent = Intent(this, NetworkWatcherService::class.java).apply {

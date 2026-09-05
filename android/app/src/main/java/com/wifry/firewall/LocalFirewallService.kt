@@ -1,13 +1,17 @@
 package com.wifry.firewall
 
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import java.io.FileInputStream
 import java.io.IOException
@@ -20,7 +24,8 @@ import java.io.IOException
  * silently discarded — they never reach the internet or any external server.
  * All unblocked apps continue to use normal Wi-Fi / Mobile Data unaffected.
  *
- * This is a novel on-device implementation with NO third-party VPN servers.
+ * Persists firewall rules to SharedPreferences so the tunnel remains active
+ * across process kills, recents swipe, and system reboots — unless explicitly toggled off by the user.
  */
 class LocalFirewallService : VpnService() {
 
@@ -32,19 +37,48 @@ class LocalFirewallService : VpnService() {
         const val ACTION_START = "com.wifry.firewall.START"
         const val ACTION_STOP = "com.wifry.firewall.STOP"
         const val EXTRA_PACKAGES = "EXTRA_PACKAGES"
+
+        private const val PREFS_NAME = "wifry_prefs"
+        private const val KEY_FIREWALL_ENABLED = "firewall_enabled"
+        private const val KEY_BLOCKED_PACKAGES = "blocked_packages"
+
         private const val CHANNEL_ID = "WiFryFirewallChannel"
         private const val NOTIFICATION_ID = 303
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
         when (intent?.action) {
             ACTION_START -> {
-                val targets = intent.getStringArrayListExtra(EXTRA_PACKAGES) ?: arrayListOf()
-                startFirewall(targets)
+                val targets = intent.getStringArrayListExtra(EXTRA_PACKAGES)
+                if (targets != null && targets.isNotEmpty()) {
+                    prefs.edit()
+                        .putBoolean(KEY_FIREWALL_ENABLED, true)
+                        .putStringSet(KEY_BLOCKED_PACKAGES, HashSet(targets))
+                        .apply()
+                    startFirewall(targets)
+                    return START_STICKY
+                }
             }
-            ACTION_STOP -> stopFirewall()
+            ACTION_STOP -> {
+                prefs.edit().putBoolean(KEY_FIREWALL_ENABLED, false).apply()
+                stopFirewall()
+                return START_NOT_STICKY
+            }
         }
-        return START_NOT_STICKY
+
+        // Handle null intent (system restart) or fall-through start command
+        val firewallEnabled = prefs.getBoolean(KEY_FIREWALL_ENABLED, false)
+        val savedPackages = prefs.getStringSet(KEY_BLOCKED_PACKAGES, emptySet()) ?: emptySet()
+
+        if (firewallEnabled && savedPackages.isNotEmpty()) {
+            startFirewall(ArrayList(savedPackages))
+            return START_STICKY
+        } else {
+            stopFirewall()
+            return START_NOT_STICKY
+        }
     }
 
     private fun startFirewall(packages: List<String>) {
@@ -61,22 +95,17 @@ class LocalFirewallService : VpnService() {
 
         val builder = Builder()
             .setSession("WiFry Blackhole")
-            // Dummy loopback address — no traffic leaves the device
             .addAddress("10.222.0.1", 32)
-            // Sink all IPv4 traffic from allowed apps
             .addRoute("0.0.0.0", 0)
-            // Sink all IPv6 traffic from allowed apps
             .addRoute("::", 0)
 
-        // addAllowedApplication routes ONLY these apps through our sinkhole VPN.
-        // All other apps bypass the VPN and use their normal network connection.
         var count = 0
         for (pkg in packages) {
             try {
                 builder.addAllowedApplication(pkg)
                 count++
             } catch (e: PackageManager.NameNotFoundException) {
-                // App was uninstalled — skip silently
+                // App uninstalled — skip silently
             }
         }
 
@@ -90,10 +119,6 @@ class LocalFirewallService : VpnService() {
         startPacketSink()
     }
 
-    /**
-     * Lightweight background thread that reads packets arriving from blocked apps
-     * and discards them immediately — acting as a black hole (null router).
-     */
     private fun startPacketSink() {
         sinkThread = Thread {
             val fd = vpnInterface?.fileDescriptor ?: return@Thread
@@ -103,10 +128,9 @@ class LocalFirewallService : VpnService() {
                 while (isRunning) {
                     val read = input.read(sinkBuffer)
                     if (read <= 0) break
-                    // Packets are read and discarded — never forwarded
                 }
             } catch (ignored: IOException) {
-                // Interface was closed
+                // Interface closed
             }
         }.apply { start() }
     }
@@ -120,6 +144,39 @@ class LocalFirewallService : VpnService() {
         } catch (ignored: Exception) {}
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
+    }
+
+    override fun onRevoke() {
+        // Called when user disconnects VPN via system settings
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putBoolean(KEY_FIREWALL_ENABLED, false).apply()
+        stopFirewall()
+        super.onRevoke()
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val firewallEnabled = prefs.getBoolean(KEY_FIREWALL_ENABLED, false)
+
+        if (firewallEnabled) {
+            // Schedule an immediate alarm restart if app was swiped from recents
+            val restartIntent = Intent(applicationContext, LocalFirewallService::class.java).apply {
+                action = ACTION_START
+            }
+            val pendingIntent = PendingIntent.getService(
+                applicationContext,
+                303,
+                restartIntent,
+                PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val alarmManager = getSystemService(Context.ALARM_SERVICE) as AlarmManager
+            alarmManager.set(
+                AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                SystemClock.elapsedRealtime() + 1000,
+                pendingIntent
+            )
+        }
+        super.onTaskRemoved(rootIntent)
     }
 
     private fun createNotificationChannel() {

@@ -17,6 +17,9 @@ import java.net.Socket
  * Background Network Guardian / Sentinel Service.
  * Monitors Wi-Fi and cellular internet transitions in real-time and triggers
  * high-priority alarms with lockscreen overlay & notification shade DISMISS / SNOOZE controls.
+ *
+ * Automatically persists active status & config in SharedPreferences to maintain
+ * continuous sentinel protection across app kills and reboots — unless explicitly toggled off by the user.
  */
 class NetworkWatcherService : Service() {
 
@@ -30,7 +33,7 @@ class NetworkWatcherService : Service() {
     private var isCurrentlyConnected = true
     private var isInitialized = false
 
-    // Config options (settable from RN)
+    // Config options
     private var alertOnLost = true
     private var alertOnRestored = true
     private var soundLostUri: String? = null
@@ -52,11 +55,21 @@ class NetworkWatcherService : Service() {
         const val ACTION_DISMISS = "com.wifry.alarm.DISMISS"
         const val ACTION_SNOOZE = "com.wifry.alarm.SNOOZE"
         const val ACTION_UPDATE_CONFIG = "com.wifry.alarm.UPDATE_CONFIG"
+
         const val EXTRA_LOST = "EXTRA_LOST"
         const val EXTRA_RESTORED = "EXTRA_RESTORED"
         const val EXTRA_SOUND_LOST = "EXTRA_SOUND_LOST"
         const val EXTRA_SOUND_RESTORED = "EXTRA_SOUND_RESTORED"
         const val EXTRA_DEBOUNCE = "EXTRA_DEBOUNCE"
+
+        private const val PREFS_NAME = "wifry_prefs"
+        private const val KEY_SENTINEL_ENABLED = "sentinel_enabled"
+        private const val KEY_ALERT_LOST = "sentinel_alert_lost"
+        private const val KEY_ALERT_RESTORED = "sentinel_alert_restored"
+        private const val KEY_SOUND_LOST = "sentinel_sound_lost"
+        private const val KEY_SOUND_RESTORED = "sentinel_sound_restored"
+        private const val KEY_DEBOUNCE = "sentinel_debounce"
+
         private const val CHANNEL_ID = "WiFrySentinelChannel"
         private const val CHANNEL_ID_ALARM = "WiFryAlarmChannel"
         private const val NOTIFICATION_ID = 404
@@ -81,18 +94,47 @@ class NetworkWatcherService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
         when (intent?.action) {
             ACTION_START -> {
                 applyConfig(intent)
+                saveConfigToPrefs(enabled = true)
                 startForeground(NOTIFICATION_ID, buildOngoingNotification())
                 registerNetworkListener()
+                return START_STICKY
             }
-            ACTION_UPDATE_CONFIG -> applyConfig(intent)
-            ACTION_DISMISS -> dismissAlarm()
-            ACTION_SNOOZE -> snoozeAlarm()
-            ACTION_STOP -> stopWatcher()
+            ACTION_UPDATE_CONFIG -> {
+                applyConfig(intent)
+                saveConfigToPrefs(enabled = true)
+                return START_STICKY
+            }
+            ACTION_DISMISS -> {
+                dismissAlarm()
+                return START_STICKY
+            }
+            ACTION_SNOOZE -> {
+                snoozeAlarm()
+                return START_STICKY
+            }
+            ACTION_STOP -> {
+                saveConfigToPrefs(enabled = false)
+                stopWatcher()
+                return START_NOT_STICKY
+            }
         }
-        return START_STICKY
+
+        // Handle null intent (system restart) or unspecified action
+        val sentinelEnabled = prefs.getBoolean(KEY_SENTINEL_ENABLED, false)
+        if (sentinelEnabled) {
+            loadConfigFromPrefs()
+            startForeground(NOTIFICATION_ID, buildOngoingNotification())
+            registerNetworkListener()
+            return START_STICKY
+        } else {
+            stopWatcher()
+            return START_NOT_STICKY
+        }
     }
 
     private fun applyConfig(intent: Intent) {
@@ -101,6 +143,27 @@ class NetworkWatcherService : Service() {
         soundLostUri = intent.getStringExtra(EXTRA_SOUND_LOST) ?: soundLostUri
         soundRestoredUri = intent.getStringExtra(EXTRA_SOUND_RESTORED) ?: soundRestoredUri
         debounceDelayMs = intent.getLongExtra(EXTRA_DEBOUNCE, debounceDelayMs)
+    }
+
+    private fun saveConfigToPrefs(enabled: Boolean) {
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit()
+            .putBoolean(KEY_SENTINEL_ENABLED, enabled)
+            .putBoolean(KEY_ALERT_LOST, alertOnLost)
+            .putBoolean(KEY_ALERT_RESTORED, alertOnRestored)
+            .putString(KEY_SOUND_LOST, soundLostUri)
+            .putString(KEY_SOUND_RESTORED, soundRestoredUri)
+            .putLong(KEY_DEBOUNCE, debounceDelayMs)
+            .apply()
+    }
+
+    private fun loadConfigFromPrefs() {
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        alertOnLost = prefs.getBoolean(KEY_ALERT_LOST, true)
+        alertOnRestored = prefs.getBoolean(KEY_ALERT_RESTORED, true)
+        soundLostUri = prefs.getString(KEY_SOUND_LOST, null)
+        soundRestoredUri = prefs.getString(KEY_SOUND_RESTORED, null)
+        debounceDelayMs = prefs.getLong(KEY_DEBOUNCE, 3500L)
     }
 
     private fun registerNetworkListener() {
@@ -118,10 +181,16 @@ class NetworkWatcherService : Service() {
                 scheduleVerification(false)
             }
         }
-        connectivityManager.registerNetworkCallback(request, networkCallback!!)
+        try {
+            connectivityManager.registerNetworkCallback(request, networkCallback!!)
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
     }
 
     private fun scheduleVerification(reportedState: Boolean) {
+        // Keep CPU awake during verification delay even in Doze mode
+        wakeLock?.acquire(debounceDelayMs + 5000L)
         handler.removeCallbacks(snoozeRunnable)
         handler.postDelayed({
             Thread {
@@ -162,7 +231,6 @@ class NetworkWatcherService : Service() {
         startAudio(customSound)
         startVibration()
 
-        // 1. Post High Importance Notification with DISMISS & SNOOZE actions in notification shade
         val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val alarmChannel = NotificationChannel(
@@ -215,14 +283,12 @@ class NetworkWatcherService : Service() {
 
         notificationManager.notify(NOTIFICATION_ID, alarmNotification)
 
-        // 2. Launch full-screen dismiss overlay over lockscreen
         try {
             startActivity(overlayIntent)
         } catch (e: Exception) {
             e.printStackTrace()
         }
 
-        // 3. Safety auto-timeout (3 minutes max audio ringing if left unattended)
         handler.removeCallbacks(autoTimeoutRunnable)
         handler.postDelayed(autoTimeoutRunnable, 3 * 60 * 1000L)
     }
@@ -232,7 +298,6 @@ class NetworkWatcherService : Service() {
         handler.removeCallbacks(snoozeRunnable)
         stopAlarmAndVibration()
 
-        // Restore ongoing background notification
         val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         notificationManager.notify(NOTIFICATION_ID, buildOngoingNotification())
     }
@@ -241,7 +306,6 @@ class NetworkWatcherService : Service() {
         handler.removeCallbacks(autoTimeoutRunnable)
         stopAlarmAndVibration()
 
-        // Post snoozed status notification
         val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val snoozedNotif = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("WiFry Sentinel — Snoozed")
@@ -251,7 +315,6 @@ class NetworkWatcherService : Service() {
             .build()
         notificationManager.notify(NOTIFICATION_ID, snoozedNotif)
 
-        // Schedule snooze re-check in 5 minutes
         handler.removeCallbacks(snoozeRunnable)
         handler.postDelayed(snoozeRunnable, SNOOZE_DURATION_MS)
     }
@@ -282,7 +345,7 @@ class NetworkWatcherService : Service() {
 
     private fun startVibration() {
         val pattern = longArrayOf(0, 1000, 500, 1000, 500, 1000)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             vibrator?.vibrate(VibrationEffect.createWaveform(pattern, 0))
         } else {
             @Suppress("DEPRECATION")
@@ -315,6 +378,30 @@ class NetworkWatcherService : Service() {
         networkCallback = null
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val sentinelEnabled = prefs.getBoolean(KEY_SENTINEL_ENABLED, false)
+
+        if (sentinelEnabled) {
+            val restartIntent = Intent(applicationContext, NetworkWatcherService::class.java).apply {
+                action = ACTION_START
+            }
+            val pendingIntent = PendingIntent.getService(
+                applicationContext,
+                404,
+                restartIntent,
+                PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val alarmManager = getSystemService(Context.ALARM_SERVICE) as AlarmManager
+            alarmManager.set(
+                AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                SystemClock.elapsedRealtime() + 1000,
+                pendingIntent
+            )
+        }
+        super.onTaskRemoved(rootIntent)
     }
 
     private fun buildOngoingNotification(): Notification {
