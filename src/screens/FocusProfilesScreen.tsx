@@ -21,11 +21,9 @@ const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const formatTime = (h: number, m: number) =>
   `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}`;
 
-/** Cryptographically random profile ID using Hermes crypto.getRandomValues */
+/** Generate unique profile ID using timestamp + random string */
 const makeId = (): string => {
-  const bytes = new Uint8Array(8);
-  crypto.getRandomValues(bytes);
-  return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+  return Date.now().toString(36) + Math.random().toString(36).substring(2, 9);
 };
 
 /** Persist profiles to AppStore and sync schedules natively */

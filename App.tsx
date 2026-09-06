@@ -15,13 +15,24 @@ const PermissionSetup: React.FC<{ onReady: () => void }> = ({ onReady }) => {
   const { showAlert } = useAlert();
 
   useEffect(() => {
+    let isMounted = true;
     const init = async () => {
-      await preloadStore();
-      await requestPermissions();
-      onReady();
+      try {
+        await preloadStore();
+        await requestPermissions();
+      } catch (e) {
+        console.warn('Initialization error:', e);
+      } finally {
+        if (isMounted) {
+          onReady();
+        }
+      }
     };
     init();
-  }, []);
+    return () => {
+      isMounted = false;
+    };
+  }, [onReady]);
 
   const requestPermissions = async () => {
     if (Platform.OS !== 'android') return;
@@ -41,7 +52,6 @@ const PermissionSetup: React.FC<{ onReady: () => void }> = ({ onReady }) => {
             cancelText: 'Later',
             onConfirm: () => WiFryBridge.openAppSettings(),
           });
-          return;
         }
       }
 
@@ -75,27 +85,21 @@ const PermissionSetup: React.FC<{ onReady: () => void }> = ({ onReady }) => {
 export default function App() {
   const [ready, setReady] = useState(false);
 
-  if (!ready) {
-    return (
-      <SafeAreaProvider>
-        <View style={{ flex: 1, backgroundColor: Colors.bg, justifyContent: 'center', alignItems: 'center' }}>
-          <ActivityIndicator size="large" color={Colors.primary} />
-          {/* AlertProvider mounted here so permission alerts work during init */}
-          <AlertProvider>
-            <PermissionSetup onReady={() => setReady(true)} />
-          </AlertProvider>
-        </View>
-      </SafeAreaProvider>
-    );
-  }
-
   return (
     <ErrorBoundary>
       <SafeAreaProvider>
         <AlertProvider>
-          <AppNavigator />
+          {!ready ? (
+            <View style={{ flex: 1, backgroundColor: Colors.bg, justifyContent: 'center', alignItems: 'center' }}>
+              <ActivityIndicator size="large" color={Colors.primary} />
+              <PermissionSetup onReady={() => setReady(true)} />
+            </View>
+          ) : (
+            <AppNavigator />
+          )}
         </AlertProvider>
       </SafeAreaProvider>
     </ErrorBoundary>
   );
 }
+

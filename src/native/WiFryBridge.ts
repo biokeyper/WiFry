@@ -58,7 +58,7 @@ export const onConnectionChange = (
 ): (() => void) => {
   // ConnectionMonitorModule is the native module that wraps NetworkWatcherService
   const emitter = new NativeEventEmitter(ConnectionMonitorModule);
-  const sub = emitter.addListener(event, handler);
+  const sub = emitter.addListener(event, handler as any);
   return () => sub.remove();
 };
 
