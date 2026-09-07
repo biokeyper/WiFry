@@ -50,6 +50,13 @@ class AlarmDismissActivity : Activity() {
         super.onCreate(savedInstanceState)
         current = WeakReference(this)
         showOverKeyguard()
+        // targetSdk 36 enables predictive back by default, which bypasses onBackPressed().
+        // Register a no-op callback so Back still can't dismiss the alarm silently.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT
+            ) { /* swallow back — user must tap DISMISS or SNOOZE */ }
+        }
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
