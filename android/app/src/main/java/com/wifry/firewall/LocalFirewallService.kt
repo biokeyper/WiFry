@@ -12,93 +12,109 @@ import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import android.util.Log
 import androidx.core.app.NotificationCompat
+import com.facebook.react.bridge.Arguments
+import com.wifry.util.RnEvents
 import java.io.FileInputStream
 import java.io.IOException
-import android.util.Log
 
 /**
  * Zero-Server On-Device Blackhole Firewall
  *
- * Creates a local virtual TUN interface (10.222.0.1/32) and routes ONLY the
- * selected blocked apps through it. All packets from those apps are read and
- * silently discarded — they never reach the internet or any external server.
- * All unblocked apps continue to use normal Wi-Fi / Mobile Data unaffected.
+ * Creates a local TUN interface and routes ONLY the selected blocked apps through it.
+ * Every packet from those apps is read and discarded — nothing leaves the device.
  *
- * Persists firewall rules to SharedPreferences so the tunnel remains active
- * across process kills, recents swipe, and system reboots — unless explicitly toggled off by the user.
+ * The service is *declarative*: every start (JS, boot, focus profile boundary, always-on
+ * VPN, sticky restart) simply asks it to [ACTION_SYNC] with the effective rule set that
+ * [FirewallController] computes from persisted prefs. Re-syncing with an unchanged set is a
+ * no-op, so callers never have to worry about tearing the tunnel down by accident.
  */
 class LocalFirewallService : VpnService() {
 
-    private var vpnInterface: ParcelFileDescriptor? = null
-    private var isRunning = false
-    private var sinkThread: Thread? = null
-
     companion object {
+        /** Legacy: manual start with EXTRA_PACKAGES. Still honoured (persists as the manual set). */
         const val ACTION_START = "com.wifry.firewall.START"
+        const val ACTION_SYNC = "com.wifry.firewall.SYNC"
         const val ACTION_STOP = "com.wifry.firewall.STOP"
         const val EXTRA_PACKAGES = "EXTRA_PACKAGES"
+        const val EVENT_STATE = "onFirewallStateChange"
 
-        private const val PREFS_NAME = "wifry_prefs"
-        private const val KEY_FIREWALL_ENABLED = "firewall_enabled"
-        private const val KEY_BLOCKED_PACKAGES = "blocked_packages"
-
+        private const val TAG = "LocalFirewallService"
         private const val CHANNEL_ID = "WiFryFirewallChannel"
         private const val NOTIFICATION_ID = 303
+        private const val RETRY_NOTIFICATION_ID = 304
+        private const val RESTART_REQUEST_CODE = 303
+
+        @Volatile
+        var isRunning: Boolean = false
+            private set
+
+        @Volatile
+        var activePackages: Set<String> = emptySet()
+            private set
     }
 
+    private var vpnInterface: ParcelFileDescriptor? = null
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        // We may have been started with startForegroundService(): promote immediately, before
+        // any work, or the system kills the process after 5 s. If the system refuses
+        // (ForegroundServiceStartNotAllowedException), bail out cleanly instead of crashing.
+        if (!promoteToForeground()) {
+            cleanup()
+            stopSelf()
+            return START_NOT_STICKY
+        }
 
         when (intent?.action) {
-            ACTION_START -> {
-                val targets = intent.getStringArrayListExtra(EXTRA_PACKAGES)
-                if (targets != null && targets.isNotEmpty()) {
-                    prefs.edit()
-                        .putBoolean(KEY_FIREWALL_ENABLED, true)
-                        .putStringSet(KEY_BLOCKED_PACKAGES, HashSet(targets))
-                        .apply()
-                    startFirewall(targets)
-                    return START_STICKY
-                }
-            }
             ACTION_STOP -> {
-                prefs.edit().putBoolean(KEY_FIREWALL_ENABLED, false).apply()
                 stopFirewall()
                 return START_NOT_STICKY
             }
+            ACTION_START -> {
+                val targets = intent.getStringArrayListExtra(EXTRA_PACKAGES)
+                if (targets != null) FirewallController.setManual(this, targets.isNotEmpty(), targets)
+            }
+            // ACTION_SYNC, SERVICE_INTERFACE (always-on VPN), null (START_STICKY restart):
+            // fall through and recompute from persisted state.
         }
 
-        // Handle null intent (system restart) or fall-through start command
-        val firewallEnabled = prefs.getBoolean(KEY_FIREWALL_ENABLED, false)
-        val savedPackages = prefs.getStringSet(KEY_BLOCKED_PACKAGES, emptySet()) ?: emptySet()
-
-        if (firewallEnabled && savedPackages.isNotEmpty()) {
-            startFirewall(ArrayList(savedPackages))
-            return START_STICKY
-        } else {
+        val effective = FirewallController.effectivePackages(this)
+        if (effective.isEmpty()) {
             stopFirewall()
             return START_NOT_STICKY
         }
+        return if (establishTunnel(effective)) START_STICKY else START_NOT_STICKY
     }
 
-    private fun startFirewall(packages: List<String>) {
-        if (packages.isEmpty()) {
-            stopFirewall()
-            return
-        }
-
+    private fun promoteToForeground(): Boolean = try {
         createNotificationChannel()
-        startForeground(NOTIFICATION_ID, createNotification(packages.size))
+        startForeground(NOTIFICATION_ID, buildNotification(activePackages.size))
+        true
+    } catch (e: Exception) {
+        Log.e(TAG, "startForeground rejected by system", e)
+        false
+    }
 
-        // Close any existing interface before rebuilding
-        vpnInterface?.close()
+    /** Establish (or re-establish) the tunnel for [packages]. Idempotent for an unchanged set. */
+    private fun establishTunnel(packages: Set<String>): Boolean {
+        if (isRunning && vpnInterface != null && packages == activePackages) {
+            refreshNotification(packages.size)
+            return true
+        }
 
         val builder = Builder()
             .setSession("WiFry Blackhole")
             .addAddress("10.222.0.1", 32)
             .addRoute("0.0.0.0", 0)
-            .addRoute("::", 0)
+        try {
+            // Sink IPv6 as well so blocked apps can't leak over v6.
+            builder.addAddress("fd00:5757:1f:ac::1", 128)
+            builder.addRoute("::", 0)
+        } catch (e: Exception) {
+            Log.d(TAG, "IPv6 sink unavailable: ${e.message}")
+        }
 
         var count = 0
         for (pkg in packages) {
@@ -109,109 +125,116 @@ class LocalFirewallService : VpnService() {
                 // App uninstalled — skip silently
             }
         }
-
         if (count == 0) {
             stopFirewall()
-            return
+            return false
         }
 
-        val iface = builder.establish()
-        if (iface == null) {
-            // VPN establish() returned null — another VPN is active or permission was revoked.
-            // Clear the persisted enabled flag so BootReceiver doesn't retry indefinitely.
-            Log.w("LocalFirewallService", "establish() returned null — VPN unavailable")
-            getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit().putBoolean(KEY_FIREWALL_ENABLED, false).apply()
-            showRetryNotification()
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
-            return
+        val newIface = try {
+            builder.establish()
+        } catch (e: Exception) {
+            Log.w(TAG, "establish() threw", e)
+            null
         }
-        vpnInterface = iface
+        if (newIface == null) {
+            handleEstablishFailure()
+            return false
+        }
+
+        // Swap interfaces new→old so blocked apps never get a window of connectivity.
+        val old = vpnInterface
+        vpnInterface = newIface
+        activePackages = packages
         isRunning = true
-        startPacketSink()
+        startPacketSink(newIface)
+        try { old?.close() } catch (ignored: Exception) {}
+
+        refreshNotification(count)
+        FirewallController.recordEffectiveState(this, true, packages)
+        emitState()
+        return true
     }
 
-    private fun showRetryNotification() {
-        createNotificationChannel()
-        // Build a tap-to-retry notification using a PendingIntent that re-triggers the firewall
-        val retryIntent = Intent(this, LocalFirewallService::class.java).apply {
-            action = ACTION_START
-        }
-        val retryPending = PendingIntent.getService(
-            this, 999, retryIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val nm = getSystemService(NotificationManager::class.java)
-        val notif = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("WiFry Firewall Unavailable")
-            .setContentText("Another VPN is active or permission was revoked. Tap to retry.")
-            .setSmallIcon(android.R.drawable.ic_lock_power_off)
-            .setContentIntent(retryPending)
-            .setAutoCancel(true)
-            .build()
-        nm.notify(NOTIFICATION_ID + 1, notif)
+    private fun handleEstablishFailure() {
+        // VPN consent was revoked (another VPN app was authorised) or the system refused.
+        // Clear the manual flag so the UI honestly shows PAUSED and we don't retry forever.
+        Log.w(TAG, "establish() returned null — VPN consent missing or another VPN is active")
+        FirewallController.setManual(this, false, null)
+        showRetryNotification()
+        stopFirewall()
     }
 
-    private fun startPacketSink() {
-        sinkThread = Thread {
-            val fd = vpnInterface?.fileDescriptor ?: return@Thread
-            val input = FileInputStream(fd)
-            val sinkBuffer = ByteArray(32767)
+    private fun startPacketSink(iface: ParcelFileDescriptor) {
+        Thread({
+            val input = FileInputStream(iface.fileDescriptor)
+            val buffer = ByteArray(32767)
             try {
-                while (isRunning) {
-                    val read = input.read(sinkBuffer)
-                    if (read <= 0) break
+                while (true) {
+                    if (input.read(buffer) <= 0) break
                 }
             } catch (ignored: IOException) {
                 // Interface closed
             }
-        }.apply { start() }
+        }, "WiFry-PacketSink").start()
+    }
+
+    private fun cleanup() {
+        isRunning = false
+        activePackages = emptySet()
+        try { vpnInterface?.close() } catch (ignored: Exception) {}
+        vpnInterface = null
     }
 
     private fun stopFirewall() {
-        isRunning = false
-        try {
-            vpnInterface?.close()
-            vpnInterface = null
-            sinkThread?.interrupt()
-        } catch (ignored: Exception) {}
+        cleanup()
+        FirewallController.recordEffectiveState(this, false, emptySet())
+        emitState()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
     override fun onRevoke() {
-        // Called when user disconnects VPN via system settings
-        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putBoolean(KEY_FIREWALL_ENABLED, false).apply()
+        // User disconnected via system settings or another VPN took over.
+        Log.w(TAG, "VPN revoked")
+        FirewallController.setManual(this, false, null)
         stopFirewall()
         super.onRevoke()
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val firewallEnabled = prefs.getBoolean(KEY_FIREWALL_ENABLED, false)
-
-        if (firewallEnabled) {
-            // Schedule an immediate alarm restart if app was swiped from recents
-            val restartIntent = Intent(applicationContext, LocalFirewallService::class.java).apply {
-                action = ACTION_START
+        // Some OEMs kill the process when the task is swiped away. Schedule a resync;
+        // if the service survived, the resync is a harmless no-op.
+        if (FirewallController.effectivePackages(this).isNotEmpty()) {
+            val restart = Intent(applicationContext, LocalFirewallService::class.java)
+                .setAction(ACTION_SYNC)
+            val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            val pi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                PendingIntent.getForegroundService(applicationContext, RESTART_REQUEST_CODE, restart, piFlags)
+            else
+                PendingIntent.getService(applicationContext, RESTART_REQUEST_CODE, restart, piFlags)
+            val am = getSystemService(Context.ALARM_SERVICE) as AlarmManager
+            val at = SystemClock.elapsedRealtime() + 1500L
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && am.canScheduleExactAlarms()) {
+                    am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, pi)
+                } else {
+                    am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, pi)
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "restart alarm failed", e)
             }
-            val pendingIntent = PendingIntent.getService(
-                applicationContext,
-                303,
-                restartIntent,
-                PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE
-            )
-            val alarmManager = getSystemService(Context.ALARM_SERVICE) as AlarmManager
-            alarmManager.set(
-                AlarmManager.ELAPSED_REALTIME_WAKEUP,
-                SystemClock.elapsedRealtime() + 1000,
-                pendingIntent
-            )
         }
         super.onTaskRemoved(rootIntent)
     }
+
+    override fun onDestroy() {
+        cleanup()
+        FirewallController.recordEffectiveState(this, false, emptySet())
+        emitState()
+        super.onDestroy()
+    }
+
+    // ── Notifications ────────────────────────────────────────────────────────
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -222,16 +245,54 @@ class LocalFirewallService : VpnService() {
         }
     }
 
-    private fun createNotification(count: Int): Notification =
-        NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("WiFry Firewall Active")
-            .setContentText("Isolating $count app(s) from the internet")
+    private fun launchAppPendingIntent(): PendingIntent? {
+        val launch = packageManager.getLaunchIntentForPackage(packageName) ?: return null
+        return PendingIntent.getActivity(
+            this, 0, launch, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun buildNotification(count: Int): Notification {
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle(if (count > 0) "WiFry Firewall Active" else "WiFry Firewall starting…")
+            .setContentText(
+                if (count > 0) "Isolating $count app(s) from the internet"
+                else "Establishing local blackhole tunnel"
+            )
             .setSmallIcon(android.R.drawable.ic_lock_power_off)
             .setOngoing(true)
-            .build()
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+        launchAppPendingIntent()?.let { builder.setContentIntent(it) }
+        return builder.build()
+    }
 
-    override fun onDestroy() {
-        stopFirewall()
-        super.onDestroy()
+    private fun refreshNotification(count: Int) {
+        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification(count))
+    }
+
+    private fun showRetryNotification() {
+        createNotificationChannel()
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("WiFry Firewall paused")
+            .setContentText("VPN permission was revoked or another VPN is active. Open WiFry to re-enable.")
+            .setStyle(
+                NotificationCompat.BigTextStyle().bigText(
+                    "VPN permission was revoked or another VPN is active. " +
+                        "Open WiFry and switch the Firewall Tunnel on again to re-authorise."
+                )
+            )
+            .setSmallIcon(android.R.drawable.ic_lock_power_off)
+            .setAutoCancel(true)
+        launchAppPendingIntent()?.let { builder.setContentIntent(it) }
+        getSystemService(NotificationManager::class.java).notify(RETRY_NOTIFICATION_ID, builder.build())
+    }
+
+    private fun emitState() {
+        val map = Arguments.createMap().apply {
+            putBoolean("running", isRunning)
+            putInt("count", activePackages.size)
+            putBoolean("manualEnabled", FirewallController.isManualEnabled(this@LocalFirewallService))
+        }
+        RnEvents.emit(this, EVENT_STATE, map)
     }
 }

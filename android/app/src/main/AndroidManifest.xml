@@ -8,11 +8,15 @@
     <!-- Foreground services & alarms -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Lock-screen alarm overlay (Android 14+ requires this to be declared AND user-granted) -->
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- Do Not Disturb access: required for WiFry to be listed in Settings > DND access,
+         so the alarm channel can bypass DND and lift "Total silence" while ringing -->
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
@@ -30,16 +34,14 @@
       android:usesCleartextTraffic="${usesCleartextTraffic}"
       android:supportsRtl="true">
 
-      <!-- Main Activity -->
+      <!-- Main Activity (must NOT be showWhenLocked — that exposed the whole app over the keyguard) -->
       <activity
         android:name=".MainActivity"
         android:label="@string/app_name"
         android:configChanges="keyboard|keyboardHidden|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
         android:launchMode="singleTask"
         android:windowSoftInputMode="adjustResize"
-        android:exported="true"
-        android:showWhenLocked="true"
-        android:turnScreenOn="true">
+        android:exported="true">
         <intent-filter>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
@@ -53,6 +55,9 @@
         android:showWhenLocked="true"
         android:turnScreenOn="true"
         android:excludeFromRecents="true"
+        android:launchMode="singleInstance"
+        android:taskAffinity=""
+        android:screenOrientation="portrait"
         android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
       <!-- Zero-Server Blackhole VPN Firewall Service -->
@@ -69,11 +74,17 @@
           android:value="WiFry on-device blackhole firewall — no packets leave the device" />
       </service>
 
-      <!-- Network Sentinel Alarm Engine -->
+      <!-- Network Sentinel Alarm Engine.
+           specialUse (not mediaPlayback): Android 15 refuses to let BOOT_COMPLETED receivers
+           start mediaPlayback services, which silently broke reboot persistence. -->
       <service
         android:name=".alarm.NetworkWatcherService"
-        android:foregroundServiceType="mediaPlayback"
-        android:exported="false" />
+        android:foregroundServiceType="specialUse"
+        android:exported="false">
+        <property
+          android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+          android:value="Connectivity watchdog that raises a user-configured alarm when internet drops or returns" />
+      </service>
 
       <!-- Boot Receiver for Auto-Restoring Services on Device Startup -->
       <receiver
@@ -83,6 +94,8 @@
         <intent-filter>
             <action android:name="android.intent.action.BOOT_COMPLETED" />
             <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+            <action android:name="com.htc.intent.action.QUICKBOOT_POWERON" />
         </intent-filter>
       </receiver>
 
@@ -94,4 +107,3 @@
 
     </application>
 </manifest>
-

@@ -12,13 +12,28 @@ import {
   FlatList,
   RefreshControl,
   Platform,
+  AppState,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { WiFryBridge, InstalledApp, onConnectionChange } from '../native/WiFryBridge';
+import {
+  WiFryBridge,
+  InstalledApp,
+  AlarmStateEvent,
+  onAlarmStateChange,
+  onFirewallStateChange,
+} from '../native/WiFryBridge';
 import { AppStore } from '../store/appStore';
 import { Colors, Typography, Spacing, Radius } from '../styles/theme';
 import AppListItem from '../components/AppListItem';
 import { useAlert } from '../components/AlertProvider';
+
+/** A missing permission / setting that would stop the Sentinel alarm from reaching the user. */
+interface SentinelIssue {
+  key: 'notifications' | 'fsi' | 'overlay' | 'dnd' | 'battery' | 'volume';
+  label: string;
+  explanation: string;
+  fix: (() => Promise<boolean>) | null;
+}
 
 export const DashboardScreen: React.FC = () => {
   const insets = useSafeAreaInsets();
@@ -34,9 +49,8 @@ export const DashboardScreen: React.FC = () => {
   const [blockedPackages, setBlockedPackages] = useState<Set<string>>(
     () => new Set(AppStore.getBlockedPackages()),
   );
-  const [firewallActive, setFirewallActive] = useState(
-    () => AppStore.getBlockedPackages().length > 0,
-  );
+  // ACTIVE/PAUSED is owned by the native VPN service — never inferred from the saved blocklist.
+  const [firewallActive, setFirewallActive] = useState(false);
   const [sanctuaryActive, setSanctuaryActive] = useState(
     () => AppStore.getSanctuaryActive(),
   );
@@ -45,6 +59,8 @@ export const DashboardScreen: React.FC = () => {
   const [alertOnLost, setAlertOnLost] = useState(() => AppStore.getAlertOnLost());
   const [alertOnRestored, setAlertOnRestored] = useState(() => AppStore.getAlertOnRestored());
   const [sentinelEnabled, setSentinelEnabled] = useState(() => AppStore.getSentinelEnabled());
+  const [alarm, setAlarm] = useState<AlarmStateEvent>({ ringing: false, title: null, isLost: false });
+  const [sentinelIssues, setSentinelIssues] = useState<SentinelIssue[]>([]);
 
   // Animated pulse for sentinel active indicator
   const pulseAnim = useRef(new Animated.Value(1)).current;
@@ -58,19 +74,131 @@ export const DashboardScreen: React.FC = () => {
       (StatusBar as any).setBackgroundColor?.(Colors.bg, true);
     }
 
-    // Subscribe to native→JS connection events for real-time status updates
-    const unsubLost = onConnectionChange('onConnectionLost', () => {
-      setSentinelEnabled(true); // Ensure UI stays in sync
-    });
-    const unsubRestored = onConnectionChange('onConnectionRestored', () => {
-      setSentinelEnabled(true);
+    // Native services own the truth for tunnel + alarm state. Sync now, on every
+    // return to foreground, and live via events.
+    syncNativeState();
+    const unsubFirewall = onFirewallStateChange(e => setFirewallActive(e.running));
+    const unsubAlarm = onAlarmStateChange(e => setAlarm(e));
+    const appStateSub = AppState.addEventListener('change', state => {
+      if (state === 'active') syncNativeState();
     });
 
     return () => {
-      unsubLost();
-      unsubRestored();
+      unsubFirewall();
+      unsubAlarm();
+      appStateSub.remove();
     };
+    // Mount-only by design: services are re-synced via AppState + native events.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  /**
+   * Self-heal + read back. syncFirewall re-establishes the tunnel if the manual switch is
+   * on but the service is gone (OEM blocked BOOT_COMPLETED, process killed, etc.), which is
+   * what previously left the toggle ON while the tunnel was functionally off.
+   */
+  const syncNativeState = async () => {
+    try {
+      await WiFryBridge.syncFirewall();
+      const [fw, mon] = await Promise.all([
+        WiFryBridge.getFirewallStatus(),
+        WiFryBridge.getMonitorStatus(),
+      ]);
+      // manualEnabled covers the brief window between sync and establish(); the
+      // onFirewallStateChange event corrects it if establish() fails.
+      setFirewallActive(fw.running || fw.manualEnabled);
+      setAlarm({ ringing: mon.alarmRinging, title: mon.alarmTitle, isLost: mon.alarmIsLost });
+    } catch (e) {
+      console.warn('Native state sync failed', e);
+    }
+    refreshSentinelIssues();
+  };
+
+  const refreshSentinelIssues = async () => {
+    try {
+      const s = await WiFryBridge.checkPermissionStatus();
+      const issues: SentinelIssue[] = [];
+      if (!s.postNotifications) {
+        issues.push({
+          key: 'notifications',
+          label: 'Notifications are off',
+          explanation:
+            'The alarm, its DISMISS / SNOOZE buttons and the lock-screen overlay are delivered through a notification. Enable notifications for WiFry.',
+          fix: WiFryBridge.openNotificationSettings,
+        });
+      }
+      if (!s.canUseFullScreenIntent) {
+        issues.push({
+          key: 'fsi',
+          label: 'Full-screen alarms not allowed',
+          explanation:
+            'Android 14+ only lets the alarm take over the lock screen when "Full screen notifications" is allowed for WiFry.',
+          fix: WiFryBridge.requestFullScreenIntentPermission,
+        });
+      }
+      if (!s.canDrawOverlays) {
+        issues.push({
+          key: 'overlay',
+          label: 'Display over other apps is off',
+          explanation:
+            'Allow WiFry to display over other apps so the alarm screen can pop up while you are using another app.',
+          fix: WiFryBridge.requestOverlayPermission,
+        });
+      }
+      if (!s.dndAccess) {
+        issues.push({
+          key: 'dnd',
+          label: 'Do Not Disturb can mute the alarm',
+          explanation:
+            'Grant WiFry Do Not Disturb access so the alarm and its lock-screen overlay get through Do Not Disturb — including "Total silence", which WiFry lifts only while the alarm rings.',
+          fix: WiFryBridge.requestDndAccess,
+        });
+      }
+      if (!s.ignoringBatteryOptimizations) {
+        issues.push({
+          key: 'battery',
+          label: 'Battery optimization may kill the Sentinel',
+          explanation:
+            'Exclude WiFry from battery optimization so the Sentinel keeps watching in deep sleep.',
+          fix: WiFryBridge.requestIgnoreBatteryOptimizations,
+        });
+      }
+      if (s.alarmVolumeMuted) {
+        issues.push({
+          key: 'volume',
+          label: 'Alarm volume is muted',
+          explanation: 'Raise the Alarm volume in your phone\'s sound settings — the siren plays on the alarm stream.',
+          fix: null,
+        });
+      }
+      setSentinelIssues(issues);
+    } catch {
+      // Permission check unavailable — nothing to show
+    }
+  };
+
+  const promptFixIssue = (issue: SentinelIssue) => {
+    showAlert({
+      title: 'Alarm Reliability',
+      message: issue.explanation,
+      icon: '⚠️',
+      confirmText: issue.fix ? 'Open Settings' : 'OK',
+      cancelText: issue.fix ? 'Later' : undefined,
+      onConfirm: () => {
+        issue.fix?.().catch(() => {});
+      },
+    });
+  };
+
+  const dismissAlarm = () => {
+    setAlarm(prev => ({ ...prev, ringing: false }));
+    WiFryBridge.dismissAlarm().catch(() => {});
+  };
+
+  const snoozeAlarm = () => {
+    setAlarm(prev => ({ ...prev, ringing: false }));
+    WiFryBridge.snoozeAlarm().catch(() => {});
+  };
 
   const startPulse = () => {
     Animated.loop(
@@ -120,10 +248,24 @@ export const DashboardScreen: React.FC = () => {
     AppStore.setSentinelEnabled(enabled);
     if (enabled) {
       await startSentinel();
+      await refreshSentinelIssues();
     } else {
+      setAlarm({ ringing: false, title: null, isLost: false });
       await WiFryBridge.stopMonitoring();
     }
   };
+
+  // Nudge once when the user turns the Sentinel on and a fixable blocker exists.
+  const promptedOnEnable = useRef(false);
+  useEffect(() => {
+    if (!sentinelEnabled || promptedOnEnable.current) return;
+    const fixable = sentinelIssues.find(i => i.fix && (i.key === 'fsi' || i.key === 'notifications'));
+    if (fixable) {
+      promptedOnEnable.current = true;
+      promptFixIssue(fixable);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sentinelEnabled, sentinelIssues]);
 
   const updateSentinelAlert = async (field: 'lost' | 'restored', value: boolean) => {
     let newLost = alertOnLost;
@@ -270,6 +412,36 @@ export const DashboardScreen: React.FC = () => {
 
   const ListHeader = (
     <>
+      {/* ── Ringing Alarm Banner (mirrors the lock-screen overlay while the app is open) ── */}
+      {alarm.ringing && (
+        <View style={[styles.card, alarm.isLost ? styles.alarmCardLost : styles.alarmCardRestored]}>
+          <Text style={[styles.alarmTitle, { color: alarm.isLost ? Colors.danger : Colors.success }]}>
+            {alarm.isLost ? '📵' : '✅'}  {alarm.title ?? 'Network alarm'}
+          </Text>
+          <Text style={styles.alarmSub}>Alarm is ringing — silence it below</Text>
+          <View style={styles.alarmActions}>
+            <TouchableOpacity
+              style={[styles.alarmBtn, { backgroundColor: alarm.isLost ? Colors.dangerDark : Colors.successDark }]}
+              onPress={dismissAlarm}
+              activeOpacity={0.8}
+              accessibilityRole="button"
+              accessibilityLabel="Dismiss alarm"
+            >
+              <Text style={styles.alarmBtnText}>🔕  DISMISS</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.alarmBtn, styles.alarmBtnSnooze]}
+              onPress={snoozeAlarm}
+              activeOpacity={0.8}
+              accessibilityRole="button"
+              accessibilityLabel="Snooze alarm for five minutes"
+            >
+              <Text style={styles.alarmBtnText}>💤  SNOOZE 5 MIN</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      )}
+
       {/* ── Master Firewall Tunnel Switch ── */}
       <View style={[styles.card, styles.masterTunnelCard, firewallActive && styles.masterTunnelCardActive]}>
         <View style={styles.cardTitleRow}>
@@ -338,6 +510,21 @@ export const DashboardScreen: React.FC = () => {
               />
             </View>
           </>
+        )}
+        {sentinelEnabled && sentinelIssues.length > 0 && (
+          <TouchableOpacity
+            style={styles.issueRow}
+            onPress={() => promptFixIssue(sentinelIssues[0])}
+            activeOpacity={0.7}
+            accessibilityRole="button"
+            accessibilityLabel={`Alarm reliability issue: ${sentinelIssues[0].label}`}
+          >
+            <Text style={styles.issueText}>
+              ⚠️  {sentinelIssues[0].label}
+              {sentinelIssues.length > 1 ? `  (+${sentinelIssues.length - 1} more)` : ''}
+            </Text>
+            <Text style={styles.issueAction}>{sentinelIssues[0].fix ? 'FIX' : 'INFO'}</Text>
+          </TouchableOpacity>
         )}
       </View>
 
@@ -612,5 +799,66 @@ const styles = StyleSheet.create({
   },
   listContent: {
     paddingBottom: 100,
+  },
+  issueRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginTop: Spacing.sm,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: Radius.md,
+    backgroundColor: Colors.warningBg,
+    borderWidth: 1,
+    borderColor: Colors.warning,
+  },
+  issueText: {
+    flex: 1,
+    color: Colors.warning,
+    fontSize: Typography.fontSizes.xs,
+    fontWeight: Typography.fontWeights.semibold,
+    paddingRight: 8,
+  },
+  issueAction: {
+    color: Colors.warning,
+    fontSize: Typography.fontSizes.xs,
+    fontWeight: Typography.fontWeights.extrabold,
+    letterSpacing: 1,
+  },
+  alarmCardLost: {
+    borderColor: Colors.danger,
+    backgroundColor: Colors.dangerBg,
+  },
+  alarmCardRestored: {
+    borderColor: Colors.success,
+    backgroundColor: Colors.successBg,
+  },
+  alarmTitle: {
+    fontSize: Typography.fontSizes.lg,
+    fontWeight: Typography.fontWeights.extrabold,
+  },
+  alarmSub: {
+    color: Colors.textSecondary,
+    fontSize: Typography.fontSizes.sm,
+    marginTop: 4,
+    marginBottom: Spacing.md,
+  },
+  alarmActions: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  alarmBtn: {
+    flex: 1,
+    paddingVertical: 12,
+    borderRadius: Radius.md,
+    alignItems: 'center',
+  },
+  alarmBtnSnooze: {
+    backgroundColor: Colors.textDisabled,
+  },
+  alarmBtnText: {
+    color: '#ffffff',
+    fontWeight: Typography.fontWeights.bold,
+    fontSize: Typography.fontSizes.sm,
   },
 });

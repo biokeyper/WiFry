@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   View,
   Text,
@@ -7,11 +7,11 @@ import {
   ScrollView,
   TouchableOpacity,
   Linking,
-  Platform,
+  AppState,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AppStore } from '../store/appStore';
-import { WiFryBridge } from '../native/WiFryBridge';
+import { WiFryBridge, PermissionStatus } from '../native/WiFryBridge';
 import { Colors, Typography, Spacing, Radius } from '../styles/theme';
 import { useAlert } from '../components/AlertProvider';
 
@@ -52,6 +52,42 @@ const DEVELOPER_APPS: DeveloperApp[] = [
   },
 ];
 
+/** One line of the alarm-reliability checklist: status pill or a FIX button. */
+const PermRow: React.FC<{
+  ok: boolean | undefined;
+  label: string;
+  desc: string;
+  onFix: (() => Promise<boolean>) | null;
+  first?: boolean;
+}> = ({ ok, label, desc, onFix, first }) => (
+  <View style={[styles.row, !first && styles.rowBorderTop]}>
+    <View style={styles.rowLabel}>
+      <Text style={styles.rowTitle}>{label}</Text>
+      <Text style={styles.rowDesc}>{desc}</Text>
+    </View>
+    {ok === undefined ? (
+      <Text style={styles.permPending}>…</Text>
+    ) : ok ? (
+      <View style={styles.permOk}>
+        <Text style={styles.permOkText}>✓ OK</Text>
+      </View>
+    ) : onFix ? (
+      <TouchableOpacity
+        style={styles.permFix}
+        onPress={() => onFix().catch(() => Linking.openSettings())}
+        accessibilityRole="button"
+        accessibilityLabel={`Fix ${label}`}
+      >
+        <Text style={styles.permFixText}>FIX</Text>
+      </TouchableOpacity>
+    ) : (
+      <View style={styles.permWarn}>
+        <Text style={styles.permWarnText}>CHECK</Text>
+      </View>
+    )}
+  </View>
+);
+
 export const SettingsScreen: React.FC = () => {
   const insets = useSafeAreaInsets();
   const { showAlert } = useAlert();
@@ -62,6 +98,19 @@ export const SettingsScreen: React.FC = () => {
   const [showSystemApps, setShowSystemApps] = useState(() => AppStore.getShowSystemApps());
 
   const debounceOptions = [1500, 3000, 3500, 5000, 8000, 10000];
+
+  // Alarm-reliability checklist — refreshed whenever the user comes back from system settings.
+  const [perm, setPerm] = useState<PermissionStatus | null>(null);
+  const refreshPermissions = useCallback(() => {
+    WiFryBridge.checkPermissionStatus().then(setPerm).catch(() => {});
+  }, []);
+  useEffect(() => {
+    refreshPermissions();
+    const sub = AppState.addEventListener('change', state => {
+      if (state === 'active') refreshPermissions();
+    });
+    return () => sub.remove();
+  }, [refreshPermissions]);
 
   /** Push updated config to the running Sentinel service if it's active */
   const pushSentinelConfig = async (
@@ -100,17 +149,17 @@ export const SettingsScreen: React.FC = () => {
     await pushSentinelConfig(alertOnLost, alertOnRestored, ms);
   };
 
-  const requestBatteryOptimization = () => {
+  const openAlwaysOnVpnHelp = () => {
     showAlert({
-      title: 'Battery Optimization',
+      title: 'Always-on VPN',
       message:
-        'WiFry needs to be excluded from battery optimization to ensure alarms fire reliably even when the phone is in deep sleep. Tap Open Settings to grant this permission.',
-      icon: '⚡',
+        'WiFry re-establishes the tunnel on boot and every time you open the app. For a system-guaranteed restart — even on phones that block auto-start — open VPN settings, tap the gear next to WiFry and enable "Always-on VPN".\n\nDo NOT enable "Block connections without VPN": that would cut internet for every app whenever the tunnel is paused.',
+      icon: '🔒',
       cancelText: 'Cancel',
-      confirmText: 'Open Settings',
+      confirmText: 'Open VPN Settings',
       onConfirm: async () => {
         try {
-          await WiFryBridge.requestIgnoreBatteryOptimizations();
+          await WiFryBridge.openVpnSettings();
         } catch {
           Linking.openSettings();
         }
@@ -202,6 +251,73 @@ export const SettingsScreen: React.FC = () => {
           </View>
         </View>
 
+        {/* ── Alarm Reliability Checklist ── */}
+        <Text style={styles.sectionLabel}>ALARM RELIABILITY</Text>
+        <View style={styles.card}>
+          <Text style={[styles.rowDesc, { marginBottom: 6 }]}>
+            For the Sentinel alarm to take over the lock screen and show DISMISS / SNOOZE while WiFry is in the background, Android needs all of these:
+          </Text>
+          <PermRow
+            first
+            ok={perm?.postNotifications}
+            label="🔔  Notifications"
+            desc="Delivers the alarm and its controls"
+            onFix={WiFryBridge.openNotificationSettings}
+          />
+          <PermRow
+            ok={perm?.canUseFullScreenIntent}
+            label="📱  Full-screen alarms"
+            desc="Android 14+: show the alarm over the lock screen"
+            onFix={WiFryBridge.requestFullScreenIntentPermission}
+          />
+          <PermRow
+            ok={perm?.canDrawOverlays}
+            label="🪟  Display over other apps"
+            desc="Pop the alarm up while another app is open"
+            onFix={WiFryBridge.requestOverlayPermission}
+          />
+          <PermRow
+            ok={perm?.dndAccess}
+            label="🌙  Do Not Disturb access"
+            desc="Ring through DND, even Total silence, while the alarm is active"
+            onFix={WiFryBridge.requestDndAccess}
+          />
+          <PermRow
+            ok={perm?.ignoringBatteryOptimizations}
+            label="⚡  Battery unrestricted"
+            desc="Keeps the Sentinel alive in deep sleep"
+            onFix={WiFryBridge.requestIgnoreBatteryOptimizations}
+          />
+          <PermRow
+            ok={perm?.canScheduleExactAlarms}
+            label="⏰  Exact alarms"
+            desc="Precise snooze and Focus Profile boundaries"
+            onFix={WiFryBridge.requestExactAlarmPermission}
+          />
+          <PermRow
+            ok={perm ? !perm.alarmVolumeMuted : undefined}
+            label="🔊  Alarm volume"
+            desc="The siren plays on the Alarm stream — don't mute it"
+            onFix={null}
+          />
+        </View>
+
+        {/* ── Firewall Persistence ── */}
+        <Text style={styles.sectionLabel}>FIREWALL PERSISTENCE</Text>
+        <View style={styles.card}>
+          <Text style={styles.rowDesc}>
+            The tunnel is restored on boot and self-heals every time WiFry opens. For a system-guaranteed restart on phones that block auto-start, enable Always-on VPN for WiFry.
+          </Text>
+          <TouchableOpacity
+            style={styles.actionBtn}
+            onPress={openAlwaysOnVpnHelp}
+            accessibilityRole="button"
+            accessibilityLabel="Open VPN settings to enable always-on VPN"
+          >
+            <Text style={styles.actionBtnText}>🔒  Set Up Always-on VPN</Text>
+          </TouchableOpacity>
+        </View>
+
         {/* ── App List ── */}
         <Text style={styles.sectionLabel}>APP LIST</Text>
         <View style={styles.card}>
@@ -222,22 +338,6 @@ export const SettingsScreen: React.FC = () => {
               accessibilityRole="switch"
             />
           </View>
-        </View>
-
-        {/* ── Battery ── */}
-        <Text style={styles.sectionLabel}>BATTERY &amp; RELIABILITY</Text>
-        <View style={styles.card}>
-          <Text style={styles.rowDesc}>
-            Some OEM Android versions (Samsung, Xiaomi, OnePlus) aggressively kill background services. Exclude WiFry from battery optimization for 100% alarm reliability.
-          </Text>
-          <TouchableOpacity
-            style={styles.actionBtn}
-            onPress={requestBatteryOptimization}
-            accessibilityRole="button"
-            accessibilityLabel="Open battery optimization settings"
-          >
-            <Text style={styles.actionBtnText}>⚡  Open Battery Settings</Text>
-          </TouchableOpacity>
         </View>
 
         {/* ── OEM Auto-Start ── */}
@@ -425,6 +525,50 @@ const styles = StyleSheet.create({
     color: Colors.primary,
     fontWeight: Typography.fontWeights.bold,
     fontSize: Typography.fontSizes.base,
+  },
+  permPending: {
+    color: Colors.textMuted,
+    fontSize: Typography.fontSizes.base,
+  },
+  permOk: {
+    backgroundColor: Colors.successBg,
+    borderWidth: 1,
+    borderColor: Colors.success,
+    borderRadius: Radius.full,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+  },
+  permOkText: {
+    color: Colors.success,
+    fontSize: Typography.fontSizes.xs,
+    fontWeight: Typography.fontWeights.bold,
+  },
+  permFix: {
+    backgroundColor: Colors.warningBg,
+    borderWidth: 1,
+    borderColor: Colors.warning,
+    borderRadius: Radius.full,
+    paddingHorizontal: 14,
+    paddingVertical: 5,
+  },
+  permFixText: {
+    color: Colors.warning,
+    fontSize: Typography.fontSizes.xs,
+    fontWeight: Typography.fontWeights.extrabold,
+    letterSpacing: 1,
+  },
+  permWarn: {
+    backgroundColor: Colors.warningBg,
+    borderWidth: 1,
+    borderColor: Colors.warning,
+    borderRadius: Radius.full,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+  },
+  permWarnText: {
+    color: Colors.warning,
+    fontSize: Typography.fontSizes.xs,
+    fontWeight: Typography.fontWeights.bold,
   },
   aboutDivider: {
     height: 1,

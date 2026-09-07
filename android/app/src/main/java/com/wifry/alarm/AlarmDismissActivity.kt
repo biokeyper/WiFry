@@ -1,44 +1,84 @@
 package com.wifry.alarm
 
 import android.app.Activity
-import android.app.KeyguardManager
-import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
-import android.widget.*
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.core.content.ContextCompat
+import java.lang.ref.WeakReference
 
 /**
  * Full-screen Activity that displays over the lock screen when a network
- * state alarm is triggered. Provides DISMISS and 5-MINUTE SNOOZE controls
- * with modern squircle rounded buttons.
+ * state alarm is triggered. Provides DISMISS and 5-MINUTE SNOOZE controls.
+ *
+ * Shown *over* the keyguard without dismissing it: the old implementation called
+ * requestDismissKeyguard(), which on a PIN/pattern-locked phone pops the unlock
+ * screen instead of the alarm — the "must unlock first" symptom.
+ *
+ * Declared singleInstance + own task so repeated alarms re-use one window.
  */
 class AlarmDismissActivity : Activity() {
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        turnScreenOnAndBypassKeyguard()
-        buildOverlayUI()
+    companion object {
+        const val EXTRA_TITLE = "ALARM_TITLE"
+        const val EXTRA_IS_LOST = "ALARM_IS_LOST"
+
+        @Volatile
+        private var current: WeakReference<AlarmDismissActivity>? = null
+
+        /** Close the overlay if it is on screen (called by the service on dismiss/snooze/timeout). */
+        fun finishIfShowing() {
+            Handler(Looper.getMainLooper()).post {
+                current?.get()?.let { if (!it.isFinishing) it.finishAndRemoveTask() }
+            }
+        }
     }
 
-    private fun turnScreenOnAndBypassKeyguard() {
+    private lateinit var root: LinearLayout
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        current = WeakReference(this)
+        showOverKeyguard()
+        root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(40, 60, 40, 60)
+        }
+        setContentView(root)
+        render(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        render(intent)
+    }
+
+    override fun onDestroy() {
+        if (current?.get() === this) current = null
+        super.onDestroy()
+    }
+
+    private fun showOverKeyguard() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(true)
             setTurnScreenOn(true)
-            val keyguardManager = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
-            keyguardManager.requestDismissKeyguard(this, null)
         } else {
             @Suppress("DEPRECATION")
             window.addFlags(
                 WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
-                WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD or
-                WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON or
-                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
             )
         }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -53,26 +93,20 @@ class AlarmDismissActivity : Activity() {
         }
     }
 
-    private fun buildOverlayUI() {
-        val alarmTitle = intent.getStringExtra("ALARM_TITLE") ?: "Network Status Alert"
-        val isLost = alarmTitle.contains("Lost", ignoreCase = true)
+    private fun render(intent: Intent?) {
+        val alarmTitle = intent?.getStringExtra(EXTRA_TITLE) ?: "Network Status Alert"
+        val isLost = intent?.getBooleanExtra(EXTRA_IS_LOST, alarmTitle.contains("Lost", ignoreCase = true))
+            ?: alarmTitle.contains("Lost", ignoreCase = true)
 
-        // Root container
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setBackgroundColor(if (isLost) Color.parseColor("#0b1329") else Color.parseColor("#052219"))
-            setPadding(40, 60, 40, 60)
-        }
+        root.removeAllViews()
+        root.setBackgroundColor(if (isLost) Color.parseColor("#0b1329") else Color.parseColor("#052219"))
 
-        // Icon label
         val iconText = TextView(this).apply {
             text = if (isLost) "📵" else "✅"
             textSize = 64f
             gravity = Gravity.CENTER
         }
 
-        // Status title
         val titleView = TextView(this).apply {
             text = alarmTitle
             textSize = 24f
@@ -81,7 +115,6 @@ class AlarmDismissActivity : Activity() {
             setPadding(0, 24, 0, 12)
         }
 
-        // Subtitle
         val subtitleView = TextView(this).apply {
             text = if (isLost)
                 "Internet connection was lost.\nTap DISMISS or SNOOZE to acknowledge."
@@ -93,7 +126,6 @@ class AlarmDismissActivity : Activity() {
             setPadding(0, 0, 0, 36)
         }
 
-        // Action Buttons Row
         val btnContainer = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -107,13 +139,10 @@ class AlarmDismissActivity : Activity() {
             background = createSquircleBackground(dismissColor, 20f)
             stateListAnimator = null
             setPadding(40, 24, 40, 24)
-        }
-        dismissBtn.setOnClickListener {
-            val dismissIntent = Intent(this, NetworkWatcherService::class.java).apply {
-                action = NetworkWatcherService.ACTION_DISMISS
+            setOnClickListener {
+                sendServiceAction(NetworkWatcherService.ACTION_DISMISS)
+                finishAndRemoveTask()
             }
-            startService(dismissIntent)
-            finish()
         }
 
         val snoozeBtn = Button(this).apply {
@@ -123,30 +152,33 @@ class AlarmDismissActivity : Activity() {
             background = createSquircleBackground(Color.parseColor("#334155"), 20f)
             stateListAnimator = null
             setPadding(40, 24, 40, 24)
-        }
-        snoozeBtn.setOnClickListener {
-            val snoozeIntent = Intent(this, NetworkWatcherService::class.java).apply {
-                action = NetworkWatcherService.ACTION_SNOOZE
+            setOnClickListener {
+                sendServiceAction(NetworkWatcherService.ACTION_SNOOZE)
+                finishAndRemoveTask()
             }
-            startService(snoozeIntent)
-            finish()
         }
 
         btnContainer.addView(dismissBtn)
-        val spacer = View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(20, 1)
-        }
-        btnContainer.addView(spacer)
+        btnContainer.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(20, 1) })
         btnContainer.addView(snoozeBtn)
 
         root.addView(iconText)
         root.addView(titleView)
         root.addView(subtitleView)
         root.addView(btnContainer)
-        setContentView(root)
     }
 
+    private fun sendServiceAction(action: String) {
+        val intent = Intent(this, NetworkWatcherService::class.java).setAction(action)
+        try {
+            startService(intent)
+        } catch (e: Exception) {
+            try { ContextCompat.startForegroundService(this, intent) } catch (ignored: Exception) {}
+        }
+    }
+
+    @Deprecated("Back is intentionally swallowed — user must tap DISMISS or SNOOZE")
     override fun onBackPressed() {
-        // Prevent accidental swipe back — user must tap DISMISS or SNOOZE
+        // Prevent accidental swipe back
     }
 }
