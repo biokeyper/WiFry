@@ -26,3 +26,11 @@
 -keepclassmembers class * {
     @com.facebook.react.bridge.ReactMethod <methods>;
 }
+
+# The app's own native layer is tiny; keeping it whole costs nothing and removes any risk
+# of R8 stripping bridge modules, event payload builders, or service entry points.
+-keep class com.wifry.** { *; }
+
+# Keep line numbers so Play's deobfuscated stack traces point at real source lines
+-keepattributes SourceFile,LineNumberTable
+-renamesourcefileattribute SourceFile
