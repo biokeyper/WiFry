@@ -74,9 +74,9 @@
           android:value="WiFry on-device blackhole firewall — no packets leave the device" />
       </service>
 
-      <!-- Restarts the firewall when the process is killed (the VPN service's own sticky restart is unreliable) -->
+      <!-- Restores the firewall and Sentinel when the process is killed (their own sticky restarts are unreliable) -->
       <service
-        android:name=".firewall.FirewallGuardService"
+        android:name=".guard.GuardService"
         android:exported="false" />
 
       <!-- Periodic check that the firewall is up while it should be -->

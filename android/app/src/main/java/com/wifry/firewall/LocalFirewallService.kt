@@ -15,6 +15,7 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.facebook.react.bridge.Arguments
+import com.wifry.guard.GuardService
 import com.wifry.util.RnEvents
 import java.io.FileInputStream
 import java.io.IOException
@@ -166,7 +167,7 @@ class LocalFirewallService : VpnService() {
         activePackages = packages
         isRunning = true
         startPacketSink(newIface)
-        FirewallGuardService.start(this)
+        GuardService.start(this)
         try { old?.close() } catch (ignored: Exception) {}
 
         refreshNotification(count)
@@ -217,8 +218,8 @@ class LocalFirewallService : VpnService() {
     }
 
     private fun stopFirewall() {
-        FirewallGuardService.stop(this)
         cleanup()
+        GuardService.stopIfUnused(this)
         FirewallController.recordEffectiveState(this, false, emptySet())
         emitState()
         stopForeground(STOP_FOREGROUND_REMOVE)

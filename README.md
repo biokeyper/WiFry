@@ -59,7 +59,7 @@ Unlike traditional firewalls or VPNs, **all filtering happens 100% locally on yo
 - **Native Android Engine (Kotlin)**:
   - `LocalFirewallService.kt`: Local `VpnService` blackhole interface (`10.222.0.1/32`, plus IPv6). Only isolated apps are routed into it, and their packets are dropped.
   - `FirewallController.kt`: Single entry point that merges manual rules with active focus profiles, checks VPN consent and other active VPNs, then starts or stops the tunnel.
-  - `FirewallGuardService.kt`: Restores the tunnel after Android kills the process, which `START_STICKY` on a `VpnService` doesn't do reliably.
+  - `GuardService.kt`: Restores the tunnel and the Sentinel about a second after Android kills the process, because their own `START_STICKY` restarts are unreliable or get slower each time.
   - `FirewallWatchdogReceiver.kt`: Checks about every 15 minutes that the tunnel is still up, as a fallback.
   - `NetworkWatcherService.kt`: Dual-stage network connection verification (NetworkCapabilities + TCP socket test to `1.1.1.1:53`, then `8.8.8.8:53`) with partial CPU `WakeLock` and background persistence.
   - `AlarmDismissActivity.kt`: Full-screen lockscreen alarm dismissal overlay styled with smooth squircle rounded action buttons.

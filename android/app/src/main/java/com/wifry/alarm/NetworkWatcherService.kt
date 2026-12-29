@@ -27,8 +27,10 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.facebook.react.bridge.Arguments
 import com.wifry.firewall.FirewallController
+import com.wifry.guard.GuardService
 import com.wifry.util.RnEvents
 import java.io.IOException
 import java.net.InetSocketAddress
@@ -86,6 +88,7 @@ class NetworkWatcherService : Service() {
         const val ACTION_SNOOZE = "com.wifry.alarm.SNOOZE"
         const val ACTION_SNOOZE_EXPIRED = "com.wifry.alarm.SNOOZE_EXPIRED"
         const val ACTION_UPDATE_CONFIG = "com.wifry.alarm.UPDATE_CONFIG"
+        private const val ACTION_RESTORE = "com.wifry.alarm.RESTORE"
 
         const val EXTRA_LOST = "EXTRA_LOST"
         const val EXTRA_RESTORED = "EXTRA_RESTORED"
@@ -127,6 +130,26 @@ class NetworkWatcherService : Service() {
             private set
         @Volatile var alarmIsLost: Boolean = false
             private set
+
+        /** Whether the user has the Sentinel switched on (it may still be down). */
+        fun isEnabled(context: Context): Boolean =
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_SENTINEL_ENABLED, false)
+
+        /**
+         * Start again with the saved settings after the process was killed, without waiting for
+         * Android's own restart, whose delay keeps growing with repeated kills.
+         */
+        fun restore(context: Context) {
+            try {
+                ContextCompat.startForegroundService(
+                    context, Intent(context, NetworkWatcherService::class.java).setAction(ACTION_RESTORE)
+                )
+            } catch (e: Exception) {
+                // Refused in the background: Android's own (slower) sticky restart still applies.
+                Log.w(TAG, "restore rejected", e)
+            }
+        }
     }
 
     override fun onCreate() {
@@ -185,14 +208,13 @@ class NetworkWatcherService : Service() {
             }
         }
 
-        // Null intent (sticky restart) or unknown action: restore from prefs.
+        // ACTION_RESTORE, null intent (sticky restart) or unknown action: restore from prefs.
         if (intent == null) {
             // The process was killed. Android staggers service restarts by ~10 s each, so whichever
             // of our services comes back first brings the firewall with it.
             FirewallController.sync(this)
         }
-        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        if (prefs.getBoolean(KEY_SENTINEL_ENABLED, false)) {
+        if (isEnabled(this)) {
             ensureStarted(fromPrefs = true)
             return START_STICKY
         }
@@ -203,8 +225,10 @@ class NetworkWatcherService : Service() {
     /** Register the network listener (caller has already promoted to foreground). Idempotent. */
     private fun ensureStarted(fromPrefs: Boolean) {
         if (fromPrefs) loadConfigFromPrefs()
+        val justStarted = !isRunning
         isRunning = true
         registerNetworkListener()
+        if (justStarted) GuardService.start(this)
     }
 
     private fun promoteToForeground(): Boolean = try {
@@ -592,6 +616,7 @@ class NetworkWatcherService : Service() {
         networkCallback = null
         isRunning = false
         isInitialized = false
+        GuardService.stopIfUnused(this)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
