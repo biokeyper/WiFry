@@ -20,7 +20,12 @@ class FirewallGuardService : Service() {
     companion object {
         private const val TAG = "FirewallGuardService"
 
+        /**
+         * Always starts a fresh instance. Android quadruples a service's restart delay each time
+         * it is killed again within a minute, and only a new service record resets that.
+         */
         fun start(context: Context) {
+            stop(context)
             try {
                 context.startService(Intent(context, FirewallGuardService::class.java))
             } catch (e: Exception) {
