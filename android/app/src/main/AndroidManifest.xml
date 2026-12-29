@@ -74,6 +74,16 @@
           android:value="WiFry on-device blackhole firewall — no packets leave the device" />
       </service>
 
+      <!-- Restarts the firewall when the process is killed (the VPN service's own sticky restart is unreliable) -->
+      <service
+        android:name=".firewall.FirewallGuardService"
+        android:exported="false" />
+
+      <!-- Periodic check that the firewall is up while it should be -->
+      <receiver
+        android:name=".firewall.FirewallWatchdogReceiver"
+        android:exported="false" />
+
       <!-- Network Sentinel Alarm Engine.
            specialUse (not mediaPlayback): Android 15 refuses to let BOOT_COMPLETED receivers
            start mediaPlayback services, which silently broke reboot persistence. -->

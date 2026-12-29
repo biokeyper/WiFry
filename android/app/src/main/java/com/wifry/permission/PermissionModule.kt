@@ -5,12 +5,12 @@ import android.content.Context
 import android.content.Intent
 import android.media.AudioManager
 import android.net.Uri
-import android.net.VpnService
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.app.NotificationManagerCompat
 import com.facebook.react.bridge.*
+import com.wifry.firewall.FirewallController
 
 /**
  * Native bridge for inspecting and requesting the Android permissions the
@@ -38,7 +38,10 @@ class PermissionModule(private val reactContext: ReactApplicationContext) :
             map.putBoolean("postNotifications", NotificationManagerCompat.from(reactContext).areNotificationsEnabled())
 
             // 2. VPN Prepared
-            map.putBoolean("vpnPrepared", VpnService.prepare(reactContext) == null)
+            map.putBoolean(
+                "vpnPrepared",
+                FirewallController.checkVpnReadiness(reactContext) == FirewallController.VpnReadiness.READY
+            )
 
             // 3. Ignoring Battery Optimizations
             val powerManager = reactContext.getSystemService(Context.POWER_SERVICE) as PowerManager

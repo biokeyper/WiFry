@@ -153,7 +153,7 @@ export const SettingsScreen: React.FC = () => {
     showAlert({
       title: 'Always-on VPN',
       message:
-        'WiFry re-establishes the tunnel on boot and every time you open the app. For a system-guaranteed restart — even on phones that block auto-start — open VPN settings, tap the gear next to WiFry and enable "Always-on VPN".\n\nDo NOT enable "Block connections without VPN": that would cut internet for every app whenever the tunnel is paused.',
+        'WiFry restores the tunnel after a reboot, after the system closes it, and every time you open the app. On phones that block auto-start, Always-on VPN also makes Android start WiFry after a reboot: open VPN settings, tap the gear next to WiFry and enable "Always-on VPN".\n\nDo NOT enable "Block connections without VPN": that would cut internet for every app whenever the tunnel is paused.',
       icon: '🔒',
       cancelText: 'Cancel',
       confirmText: 'Open VPN Settings',
@@ -306,7 +306,7 @@ export const SettingsScreen: React.FC = () => {
         <Text style={styles.sectionLabel}>FIREWALL PERSISTENCE</Text>
         <View style={styles.card}>
           <Text style={styles.rowDesc}>
-            The tunnel is restored on boot and self-heals every time WiFry opens. For a system-guaranteed restart on phones that block auto-start, enable Always-on VPN for WiFry.
+            The tunnel is restored after a reboot and if the system closes WiFry in the background. If your phone blocks auto-start, also enable Always-on VPN for WiFry. After a force stop, open WiFry to restore it.
           </Text>
           <TouchableOpacity
             style={styles.actionBtn}

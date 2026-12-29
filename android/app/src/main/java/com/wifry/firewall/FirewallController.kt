@@ -3,6 +3,9 @@ package com.wifry.firewall
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.VpnService
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.wifry.focus.FocusProfileModule
@@ -19,6 +22,8 @@ import com.wifry.focus.FocusProfileModule
  * or the service's own restart paths.
  */
 object FirewallController {
+    enum class VpnReadiness { READY, NO_CONSENT, OTHER_VPN_ACTIVE }
+
     const val PREFS_NAME = "wifry_prefs"
     const val KEY_MANUAL_ENABLED = "manual_firewall_enabled"
     const val KEY_MANUAL_PACKAGES = "manual_blocked_packages"
@@ -72,17 +77,48 @@ object FirewallController {
     }
 
     /**
+     * Make sure establish() is allowed. Android forgets which app is prepared on every reboot,
+     * so [VpnService.prepare] is required even when the user consented long ago.
+     *
+     * prepare() also disconnects any other VPN if we have consent, so it must not be reached
+     * from background or status paths while another VPN is in use. Pass [mayReplaceOtherVpn]
+     * only when the user has just asked for WiFry's tunnel.
+     */
+    fun checkVpnReadiness(context: Context, mayReplaceOtherVpn: Boolean = false): VpnReadiness = when {
+        !mayReplaceOtherVpn && isOtherVpnActive(context) -> VpnReadiness.OTHER_VPN_ACTIVE
+        VpnService.prepare(context) != null -> VpnReadiness.NO_CONSENT
+        else -> VpnReadiness.READY
+    }
+
+    private fun isOtherVpnActive(context: Context): Boolean {
+        if (LocalFirewallService.isRunning) return false
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        @Suppress("DEPRECATION")
+        return cm.allNetworks.any { network ->
+            val caps = cm.getNetworkCapabilities(network) ?: return@any false
+            // Our own network can linger briefly after the process was killed. Recognise it by
+            // address, because NetworkCapabilities.getOwnerUid() needs Android 11.
+            val isOurs = cm.getLinkProperties(network)?.linkAddresses.orEmpty()
+                .any { it.address.hostAddress == LocalFirewallService.TUN_ADDRESS }
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) && !isOurs
+        }
+    }
+
+    /**
      * Bring the tunnel in line with the current effective rule set.
      * Starts the foreground service when there is something to block, stops it otherwise.
+     * @param userInitiated the user just switched the tunnel on, so it may replace another VPN.
      * @return false only if the system refused to start the service.
      */
-    fun sync(context: Context): Boolean {
+    fun sync(context: Context, userInitiated: Boolean = false): Boolean {
         val app = context.applicationContext
         val effective = effectivePackages(app)
         if (effective.isNotEmpty()) {
+            FirewallWatchdogReceiver.arm(app)
             return try {
                 val intent = Intent(app, LocalFirewallService::class.java)
                     .setAction(LocalFirewallService.ACTION_SYNC)
+                    .putExtra(LocalFirewallService.EXTRA_USER_INITIATED, userInitiated)
                 ContextCompat.startForegroundService(app, intent)
                 true
             } catch (e: Exception) {
@@ -90,6 +126,7 @@ object FirewallController {
                 false
             }
         }
+        FirewallWatchdogReceiver.cancel(app)
         if (LocalFirewallService.isRunning) {
             val stop = Intent(app, LocalFirewallService::class.java)
                 .setAction(LocalFirewallService.ACTION_STOP)

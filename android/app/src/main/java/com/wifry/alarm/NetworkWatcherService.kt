@@ -28,6 +28,7 @@ import android.os.VibratorManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.facebook.react.bridge.Arguments
+import com.wifry.firewall.FirewallController
 import com.wifry.util.RnEvents
 import java.io.IOException
 import java.net.InetSocketAddress
@@ -185,6 +186,11 @@ class NetworkWatcherService : Service() {
         }
 
         // Null intent (sticky restart) or unknown action: restore from prefs.
+        if (intent == null) {
+            // The process was killed. Android staggers service restarts by ~10 s each, so whichever
+            // of our services comes back first brings the firewall with it.
+            FirewallController.sync(this)
+        }
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         if (prefs.getBoolean(KEY_SENTINEL_ENABLED, false)) {
             ensureStarted(fromPrefs = true)
