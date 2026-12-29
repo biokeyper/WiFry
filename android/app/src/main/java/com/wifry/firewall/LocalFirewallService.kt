@@ -38,6 +38,8 @@ class LocalFirewallService : VpnService() {
         const val ACTION_SYNC = "com.wifry.firewall.SYNC"
         const val ACTION_STOP = "com.wifry.firewall.STOP"
         const val EXTRA_PACKAGES = "EXTRA_PACKAGES"
+        const val EXTRA_USER_INITIATED = "EXTRA_USER_INITIATED"
+        const val TUN_ADDRESS = "10.222.0.1"
         const val EVENT_STATE = "onFirewallStateChange"
 
         private const val TAG = "LocalFirewallService"
@@ -85,7 +87,10 @@ class LocalFirewallService : VpnService() {
             stopFirewall()
             return START_NOT_STICKY
         }
-        return if (establishTunnel(effective)) START_STICKY else START_NOT_STICKY
+        // SERVICE_INTERFACE: the system started us as the always-on VPN, so we are the chosen one.
+        val mayReplaceOtherVpn = intent?.action == SERVICE_INTERFACE ||
+            intent?.getBooleanExtra(EXTRA_USER_INITIATED, false) == true
+        return if (establishTunnel(effective, mayReplaceOtherVpn)) START_STICKY else START_NOT_STICKY
     }
 
     private fun promoteToForeground(): Boolean = try {
@@ -98,15 +103,29 @@ class LocalFirewallService : VpnService() {
     }
 
     /** Establish (or re-establish) the tunnel for [packages]. Idempotent for an unchanged set. */
-    private fun establishTunnel(packages: Set<String>): Boolean {
+    private fun establishTunnel(packages: Set<String>, mayReplaceOtherVpn: Boolean): Boolean {
         if (isRunning && vpnInterface != null && packages == activePackages) {
             refreshNotification(packages.size)
             return true
         }
 
+        if (!isRunning) {
+            when (FirewallController.checkVpnReadiness(this, mayReplaceOtherVpn)) {
+                FirewallController.VpnReadiness.READY -> Unit
+                FirewallController.VpnReadiness.NO_CONSENT -> {
+                    giveUp("VPN permission was removed.")
+                    return false
+                }
+                FirewallController.VpnReadiness.OTHER_VPN_ACTIVE -> {
+                    giveUp("Another VPN is active.")
+                    return false
+                }
+            }
+        }
+
         val builder = Builder()
             .setSession("WiFry Blackhole")
-            .addAddress("10.222.0.1", 32)
+            .addAddress(TUN_ADDRESS, 32)
             .addRoute("0.0.0.0", 0)
         try {
             // Sink IPv6 as well so blocked apps can't leak over v6.
@@ -147,20 +166,32 @@ class LocalFirewallService : VpnService() {
         activePackages = packages
         isRunning = true
         startPacketSink(newIface)
+        FirewallGuardService.start(this)
         try { old?.close() } catch (ignored: Exception) {}
 
         refreshNotification(count)
+        getSystemService(NotificationManager::class.java).cancel(RETRY_NOTIFICATION_ID)
         FirewallController.recordEffectiveState(this, true, packages)
         emitState()
         return true
     }
 
-    private fun handleEstablishFailure() {
-        // VPN consent was revoked (another VPN app was authorised) or the system refused.
-        // Clear the manual flag so the UI honestly shows PAUSED and we don't retry forever.
-        Log.w(TAG, "establish() returned null — VPN consent missing or another VPN is active")
+    /**
+     * Only the user can resolve this. Clear the manual flag so the UI honestly shows PAUSED,
+     * and stop retrying in the background.
+     */
+    private fun giveUp(reason: String) {
+        Log.w(TAG, "firewall switched off: $reason")
         FirewallController.setManual(this, false, null)
-        showRetryNotification()
+        FirewallWatchdogReceiver.cancel(this)
+        showPausedNotification("$reason Open WiFry and switch the Firewall Tunnel on again.")
+        stopFirewall()
+    }
+
+    /** The system refused although we are allowed to: keep the rules, the watchdog retries. */
+    private fun handleEstablishFailure() {
+        Log.w(TAG, "establish() failed — the watchdog will retry")
+        showPausedNotification("The tunnel could not start. WiFry will keep trying; open the app to retry now.")
         stopFirewall()
     }
 
@@ -186,6 +217,7 @@ class LocalFirewallService : VpnService() {
     }
 
     private fun stopFirewall() {
+        FirewallGuardService.stop(this)
         cleanup()
         FirewallController.recordEffectiveState(this, false, emptySet())
         emitState()
@@ -196,7 +228,9 @@ class LocalFirewallService : VpnService() {
     override fun onRevoke() {
         // User disconnected via system settings or another VPN took over.
         Log.w(TAG, "VPN revoked")
+        // Don't let the watchdog undo what the user just did (matters for focus profile rules).
         FirewallController.setManual(this, false, null)
+        FirewallWatchdogReceiver.cancel(this)
         stopFirewall()
         super.onRevoke()
     }
@@ -270,17 +304,12 @@ class LocalFirewallService : VpnService() {
         getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification(count))
     }
 
-    private fun showRetryNotification() {
+    private fun showPausedNotification(message: String) {
         createNotificationChannel()
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("WiFry Firewall paused")
-            .setContentText("VPN permission was revoked or another VPN is active. Open WiFry to re-enable.")
-            .setStyle(
-                NotificationCompat.BigTextStyle().bigText(
-                    "VPN permission was revoked or another VPN is active. " +
-                        "Open WiFry and switch the Firewall Tunnel on again to re-authorise."
-                )
-            )
+            .setContentText(message)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(message))
             .setSmallIcon(android.R.drawable.ic_lock_power_off)
             .setAutoCancel(true)
         launchAppPendingIntent()?.let { builder.setContentIntent(it) }

@@ -101,7 +101,10 @@ class FirewallModule(private val reactContext: ReactApplicationContext) :
                 putBoolean("manualEnabled", FirewallController.isManualEnabled(reactContext))
                 putArray("activePackages", Arguments.fromList(LocalFirewallService.activePackages.toList()))
                 putArray("manualPackages", Arguments.fromList(FirewallController.manualPackages(reactContext).toList()))
-                putBoolean("vpnPrepared", VpnService.prepare(reactContext) == null)
+                putBoolean(
+                    "vpnPrepared",
+                    FirewallController.checkVpnReadiness(reactContext) == FirewallController.VpnReadiness.READY
+                )
             }
             promise.resolve(map)
         } catch (e: Exception) {
@@ -111,7 +114,7 @@ class FirewallModule(private val reactContext: ReactApplicationContext) :
 
     private fun startWithPackages(packages: ArrayList<String>) {
         FirewallController.setManual(reactContext, true, packages)
-        FirewallController.sync(reactContext)
+        FirewallController.sync(reactContext, userInitiated = true)
     }
 
     // Called after the user responds to the VPN consent dialog
