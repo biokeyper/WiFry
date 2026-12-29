@@ -15,6 +15,9 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import java.lang.ref.WeakReference
 
 /**
@@ -60,8 +63,8 @@ class AlarmDismissActivity : Activity() {
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setPadding(40, 60, 40, 60)
         }
+        drawEdgeToEdge()
         setContentView(root)
         render(intent)
     }
@@ -75,6 +78,21 @@ class AlarmDismissActivity : Activity() {
     override fun onDestroy() {
         if (current?.get() === this) current = null
         super.onDestroy()
+    }
+
+    /**
+     * Android 15+ always draws the alarm behind the system bars; do the same on older versions
+     * and keep the text and buttons clear of the bars and any camera cutout.
+     */
+    private fun drawEdgeToEdge() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            view.setPadding(40 + bars.left, 60 + bars.top, 40 + bars.right, 60 + bars.bottom)
+            WindowInsetsCompat.CONSUMED
+        }
     }
 
     private fun showOverKeyguard() {

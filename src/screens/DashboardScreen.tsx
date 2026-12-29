@@ -11,7 +11,6 @@ import {
   FlatList,
   KeyboardAvoidingView,
   RefreshControl,
-  Platform,
   AppState,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -78,9 +77,6 @@ export const DashboardScreen: React.FC<Props> = ({ isActive }) => {
     if (sentinelEnabled) startSentinel();
     startPulse();
     StatusBar.setBarStyle('light-content', true);
-    if (Platform.OS === 'android') {
-      (StatusBar as any).setBackgroundColor?.(Colors.bg, true);
-    }
 
     // Native services own the truth for tunnel + alarm state. Sync now, on every
     // return to foreground, and live via events.
