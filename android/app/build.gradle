@@ -57,7 +57,7 @@ react {
 /**
  * Set this to true to Run Proguard on Release builds to minify the Java bytecode.
  */
-def enableProguardInReleaseBuilds = false
+def enableProguardInReleaseBuilds = true
 
 /**
  * The preferred build flavor of JavaScriptCore (JSC)
@@ -82,8 +82,8 @@ android {
         applicationId "com.wifry"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0"
+        versionCode 10
+        versionName "0.0.10"
     }
     signingConfigs {
         debug {
@@ -92,15 +92,31 @@ android {
             keyAlias 'androiddebugkey'
             keyPassword 'android'
         }
+        // Production upload key. Values come from ~/.gradle/gradle.properties (never committed):
+        //   WIFRY_UPLOAD_STORE_FILE=/absolute/path/wifry-upload.jks
+        //   WIFRY_UPLOAD_STORE_PASSWORD=...
+        //   WIFRY_UPLOAD_KEY_ALIAS=wifry-upload
+        //   WIFRY_UPLOAD_KEY_PASSWORD=...
+        // or the same names as environment variables (CI).
+        release {
+            def prop = { name -> project.hasProperty(name) ? project.property(name) : System.getenv(name) }
+            def storePath = prop('WIFRY_UPLOAD_STORE_FILE')
+            if (storePath) {
+                storeFile file(storePath)
+                storePassword prop('WIFRY_UPLOAD_STORE_PASSWORD')
+                keyAlias prop('WIFRY_UPLOAD_KEY_ALIAS')
+                keyPassword prop('WIFRY_UPLOAD_KEY_PASSWORD')
+            }
+        }
     }
     buildTypes {
         debug {
             signingConfig signingConfigs.debug
         }
         release {
-            // Caution! In production, you need to generate your own keystore file.
-            // see https://reactnative.dev/docs/signed-apk-android.
-            signingConfig signingConfigs.debug
+            // Signed with the upload key when WIFRY_UPLOAD_* is configured; otherwise falls back
+            // to the debug key so local test builds still work (never ship those).
+            signingConfig signingConfigs.release.storeFile ? signingConfigs.release : signingConfigs.debug
             minifyEnabled enableProguardInReleaseBuilds
             proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
         }

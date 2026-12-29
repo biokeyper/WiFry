@@ -4,13 +4,12 @@ import {
   Text,
   TouchableOpacity,
   StyleSheet,
-  SafeAreaView,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { DashboardScreen } from '../screens/DashboardScreen';
 import { FocusProfilesScreen } from '../screens/FocusProfilesScreen';
 import { SettingsScreen } from '../screens/SettingsScreen';
-import { Colors, Typography, Spacing } from '../styles/theme';
+import { Colors, Typography } from '../styles/theme';
 
 type Tab = 'dashboard' | 'focus' | 'settings';
 
@@ -30,17 +29,22 @@ export const AppNavigator: React.FC = () => {
   const [activeTab, setActiveTab] = React.useState<Tab>('dashboard');
   const insets = useSafeAreaInsets();
 
-  const renderScreen = () => {
-    switch (activeTab) {
-      case 'dashboard': return <DashboardScreen />;
-      case 'focus': return <FocusProfilesScreen />;
-      case 'settings': return <SettingsScreen />;
-    }
-  };
-
   return (
     <View style={styles.root}>
-      <View style={styles.screenArea}>{renderScreen()}</View>
+      {/*
+       * All three screens are permanently mounted — screens are shown/hidden with
+       * display style rather than unmounting. This preserves scroll position, loaded
+       * app lists, and any other screen state across tab switches.
+       */}
+      <View style={[styles.screenArea, activeTab === 'dashboard' ? styles.screenVisible : styles.screenHidden]}>
+        <DashboardScreen isActive={activeTab === 'dashboard'} />
+      </View>
+      <View style={[styles.screenArea, activeTab === 'focus' ? styles.screenVisible : styles.screenHidden]}>
+        <FocusProfilesScreen />
+      </View>
+      <View style={[styles.screenArea, activeTab === 'settings' ? styles.screenVisible : styles.screenHidden]}>
+        <SettingsScreen />
+      </View>
 
       {/* Bottom Tab Bar */}
       <View style={[styles.tabBar, { paddingBottom: Math.max(insets.bottom, 12) }]}>
@@ -52,8 +56,11 @@ export const AppNavigator: React.FC = () => {
               style={[styles.tab, active && styles.tabActive]}
               onPress={() => setActiveTab(tab.key)}
               activeOpacity={0.7}
+              accessibilityRole="tab"
+              accessibilityLabel={tab.label}
+              accessibilityState={{ selected: active }}
             >
-              <Text style={styles.tabIcon}>{tab.icon}</Text>
+              <Text style={styles.tabIcon} accessibilityElementsHidden>{tab.icon}</Text>
               <Text style={[styles.tabLabel, active && styles.tabLabelActive]}>
                 {tab.label}
               </Text>
@@ -73,6 +80,12 @@ const styles = StyleSheet.create({
   },
   screenArea: {
     flex: 1,
+  },
+  screenVisible: {
+    display: 'flex',
+  },
+  screenHidden: {
+    display: 'none',
   },
   tabBar: {
     flexDirection: 'row',

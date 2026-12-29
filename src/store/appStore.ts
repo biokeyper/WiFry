@@ -71,11 +71,19 @@ const getJSON = <T>(key: string, fallback: T): T => {
  * Call this once at app startup (e.g. in App.tsx) for instant synchronous reads.
  */
 export const preloadStore = async (): Promise<void> => {
-  const entries = await AsyncStorage.getMany(Object.values(KEYS));
-  for (const [key, value] of Object.entries(entries)) {
-    if (value !== null) cache[key] = value;
+  try {
+    const records = await AsyncStorage.getMany(Object.values(KEYS));
+    if (records) {
+      for (const [key, value] of Object.entries(records)) {
+        if (value !== null) cache[key] = value;
+      }
+    }
+  } catch (e) {
+    console.warn('preloadStore error:', e);
   }
 };
+
+
 
 // ─── Store API ────────────────────────────────────────────────────────────────
 
