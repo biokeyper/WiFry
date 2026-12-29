@@ -4,13 +4,12 @@ import {
   Text,
   TouchableOpacity,
   StyleSheet,
-  AccessibilityInfo,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { DashboardScreen } from '../screens/DashboardScreen';
 import { FocusProfilesScreen } from '../screens/FocusProfilesScreen';
 import { SettingsScreen } from '../screens/SettingsScreen';
-import { Colors, Typography, Spacing } from '../styles/theme';
+import { Colors, Typography } from '../styles/theme';
 
 type Tab = 'dashboard' | 'focus' | 'settings';
 
@@ -38,7 +37,7 @@ export const AppNavigator: React.FC = () => {
        * app lists, and any other screen state across tab switches.
        */}
       <View style={[styles.screenArea, activeTab === 'dashboard' ? styles.screenVisible : styles.screenHidden]}>
-        <DashboardScreen />
+        <DashboardScreen isActive={activeTab === 'dashboard'} />
       </View>
       <View style={[styles.screenArea, activeTab === 'focus' ? styles.screenVisible : styles.screenHidden]}>
         <FocusProfilesScreen />

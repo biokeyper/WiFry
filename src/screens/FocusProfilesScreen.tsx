@@ -4,6 +4,7 @@ import {
   Text,
   StyleSheet,
   FlatList,
+  KeyboardAvoidingView,
   TouchableOpacity,
   Switch,
   TextInput,
@@ -15,6 +16,9 @@ import { AppStore, FocusProfile } from '../store/appStore';
 import { WiFryBridge, InstalledApp } from '../native/WiFryBridge';
 import { Colors, Typography, Spacing, Radius } from '../styles/theme';
 import { useAlert } from '../components/AlertProvider';
+import { AppPickerToolbar } from '../components/AppPickerToolbar';
+import { useAppPicker } from '../components/useAppPicker';
+import { deselectAll, selectAll, toggled } from '../utils/appSelection';
 
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
@@ -52,7 +56,7 @@ export const FocusProfilesScreen: React.FC = () => {
     setEditingProfile(null);
   };
 
-  const deleteProfile = (id: string) => {
+  const deleteProfile = useCallback((id: string) => {
     showAlert({
       title: 'Delete Profile',
       message: 'Are you sure you want to delete this focus profile?',
@@ -68,7 +72,7 @@ export const FocusProfilesScreen: React.FC = () => {
         });
       },
     });
-  };
+  }, [showAlert]);
 
   const toggleProfileEnabled = (id: string, enabled: boolean) => {
     setProfiles(prev => {
@@ -143,7 +147,7 @@ export const FocusProfilesScreen: React.FC = () => {
         </TouchableOpacity>
       </View>
     </View>
-  ), []);
+  ), [deleteProfile]);
 
   return (
     <View style={[styles.root, { paddingTop: Math.max(insets.top + 8, 44) }]}>
@@ -218,7 +222,8 @@ const ProfileEditModal: React.FC<ModalProps> = ({ profile, visible, onSave, onCa
   const [draft, setDraft] = useState<FocusProfile>({ ...profile });
   const [installedApps, setInstalledApps] = useState<InstalledApp[]>([]);
   const [loadingApps, setLoadingApps] = useState(true);
-  const [appSearch, setAppSearch] = useState('');
+  // Back presses inside a Modal arrive through onRequestClose, not BackHandler.
+  const picker = useAppPicker(installedApps, false);
 
   useEffect(() => {
     let isMounted = true;
@@ -245,13 +250,19 @@ const ProfileEditModal: React.FC<ModalProps> = ({ profile, visible, onSave, onCa
     }));
   };
 
-  const toggleAppInProfile = (pkgName: string) => {
-    setDraft(prev => {
-      const set = new Set(prev.blockedPackages);
-      if (set.has(pkgName)) set.delete(pkgName);
-      else set.add(pkgName);
-      return { ...prev, blockedPackages: Array.from(set) };
-    });
+  const setBlocked = (update: (blocked: string[]) => Set<string>) =>
+    setDraft(prev => ({ ...prev, blockedPackages: Array.from(update(prev.blockedPackages)) }));
+
+  const toggleAppInProfile = useCallback((pkgName: string) => {
+    setDraft(prev => ({
+      ...prev,
+      blockedPackages: Array.from(toggled(prev.blockedPackages, pkgName)),
+    }));
+  }, []);
+
+  const applyExcept = () => {
+    setBlocked(picker.previewExcept);
+    picker.close();
   };
 
   const handleSave = () => {
@@ -267,18 +278,17 @@ const ProfileEditModal: React.FC<ModalProps> = ({ profile, visible, onSave, onCa
     onSave(draft);
   };
 
-  const filteredApps = installedApps.filter(
-    a =>
-      a.appName.toLowerCase().includes(appSearch.toLowerCase()) ||
-      a.packageName.toLowerCase().includes(appSearch.toLowerCase()),
-  );
-
+  const { exceptions, toggleException } = picker;
   const renderApp = useCallback(({ item: app }: { item: InstalledApp }) => {
-    const selected = draft.blockedPackages.includes(app.packageName);
+    const selected = exceptions
+      ? !exceptions.has(app.packageName)
+      : draft.blockedPackages.includes(app.packageName);
+    const onToggle = () =>
+      (exceptions ? toggleException : toggleAppInProfile)(app.packageName);
     return (
       <TouchableOpacity
         style={[modalStyles.appItemRow, selected && modalStyles.appItemRowSelected]}
-        onPress={() => toggleAppInProfile(app.packageName)}
+        onPress={onToggle}
         activeOpacity={0.75}
         accessibilityRole="checkbox"
         accessibilityState={{ checked: selected }}
@@ -290,33 +300,55 @@ const ProfileEditModal: React.FC<ModalProps> = ({ profile, visible, onSave, onCa
         </View>
         <Switch
           value={selected}
-          onValueChange={() => toggleAppInProfile(app.packageName)}
+          onValueChange={onToggle}
           trackColor={{ false: Colors.border, true: Colors.dangerDark }}
           thumbColor={selected ? Colors.danger : Colors.textMuted}
           accessibilityLabel={`Block ${app.appName}`}
         />
       </TouchableOpacity>
     );
-  }, [draft.blockedPackages]);
+  }, [draft.blockedPackages, toggleAppInProfile, exceptions, toggleException]);
+
+  const toolbar = (
+    <AppPickerToolbar
+      picker={picker}
+      totalCount={installedApps.length}
+      visibleBlockedCount={
+        picker.visibleApps.filter(a => draft.blockedPackages.includes(a.packageName)).length
+      }
+      onSelectAll={() => setBlocked(blocked => selectAll(blocked, picker.visibleApps))}
+      onClear={() => setBlocked(blocked => deselectAll(blocked, picker.visibleApps))}
+      onApplyExcept={applyExcept}
+    />
+  );
 
   return (
-    <Modal visible={visible} animationType="slide" presentationStyle="fullScreen">
-      <View style={modalStyles.root}>
+    <Modal
+      visible={visible}
+      animationType="slide"
+      presentationStyle="fullScreen"
+      onRequestClose={() => {
+        if (picker.isOpen) picker.close();
+      }}
+    >
+      <KeyboardAvoidingView behavior="padding" style={modalStyles.root}>
         {/* Top Header bar with safe area inset */}
         <View style={[modalStyles.header, { paddingTop: Math.max(insets.top + 8, 24) }]}>
           <Text style={modalStyles.title}>Configure Focus Profile</Text>
           <Text style={modalStyles.subtitle}>Set quiet hours &amp; app blocklists</Text>
         </View>
 
+        {picker.isOpen && <View style={modalStyles.pinnedToolbar}>{toolbar}</View>}
+
         <FlatList
-          data={filteredApps}
+          {...picker.listProps}
           renderItem={renderApp}
           keyExtractor={item => item.packageName}
           initialNumToRender={15}
           maxToRenderPerBatch={10}
           windowSize={5}
           showsVerticalScrollIndicator={false}
-          ListHeaderComponent={
+          ListHeaderComponent={picker.isOpen ? undefined : (
             <>
               {/* PROFILE NAME */}
               <Text style={modalStyles.label}>PROFILE NAME</Text>
@@ -402,24 +434,19 @@ const ProfileEditModal: React.FC<ModalProps> = ({ profile, visible, onSave, onCa
                 </View>
               </View>
 
-              <TextInput
-                style={modalStyles.searchInput}
-                placeholder="Search apps for this profile…"
-                placeholderTextColor={Colors.textMuted}
-                value={appSearch}
-                onChangeText={setAppSearch}
-                accessibilityLabel="Search apps"
-              />
+              {toolbar}
 
               {loadingApps && (
                 <ActivityIndicator size="small" color={Colors.primary} style={{ marginVertical: 20 }} />
               )}
             </>
-          }
+          )}
+          ListEmptyComponent={loadingApps ? undefined : <Text style={modalStyles.emptyText}>No apps found</Text>}
           contentContainerStyle={{ paddingHorizontal: Spacing.lg, paddingBottom: 120 }}
         />
 
-        {/* Sticky Action Footer */}
+        {/* Sticky Action Footer — hidden while picking apps to leave room for the results */}
+        {!picker.isOpen && (
         <View style={[modalStyles.footer, { paddingBottom: Math.max(insets.bottom + 12, 16) }]}>
           <TouchableOpacity
             style={modalStyles.footerBtnCancel}
@@ -441,7 +468,8 @@ const ProfileEditModal: React.FC<ModalProps> = ({ profile, visible, onSave, onCa
             <Text style={modalStyles.footerBtnSaveText}>Save Profile</Text>
           </TouchableOpacity>
         </View>
-      </View>
+        )}
+      </KeyboardAvoidingView>
     </Modal>
   );
 };
@@ -492,7 +520,8 @@ const modalStyles = StyleSheet.create({
   selectedBadge: { backgroundColor: Colors.dangerBg, borderRadius: Radius.full, paddingHorizontal: 8, paddingVertical: 2, borderWidth: 1, borderColor: Colors.danger },
   selectedBadgeText: { color: Colors.danger, fontSize: 10, fontWeight: Typography.fontWeights.bold },
   input: { backgroundColor: Colors.bgInput, color: Colors.textPrimary, borderRadius: Radius.md, paddingHorizontal: 16, paddingVertical: 12, fontSize: Typography.fontSizes.base, borderWidth: 1, borderColor: Colors.border },
-  searchInput: { backgroundColor: Colors.bgInput, color: Colors.textPrimary, borderRadius: Radius.md, paddingHorizontal: 14, paddingVertical: 10, fontSize: Typography.fontSizes.sm, borderWidth: 1, borderColor: Colors.border, marginBottom: 10 },
+  pinnedToolbar: { paddingHorizontal: Spacing.lg, paddingTop: Spacing.md },
+  emptyText: { color: Colors.textMuted, textAlign: 'center', marginTop: 40, fontSize: Typography.fontSizes.base },
   dayRow: { flexDirection: 'row', gap: 6 },
   dayChip: { flex: 1, alignItems: 'center', paddingVertical: 8, borderRadius: Radius.sm, borderWidth: 1, borderColor: Colors.border, backgroundColor: Colors.bgInput },
   dayChipActive: { borderColor: Colors.primary, backgroundColor: Colors.primaryGlow },

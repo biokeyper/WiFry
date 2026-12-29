@@ -6,7 +6,6 @@ import {
   TouchableOpacity,
   StyleSheet,
   TouchableWithoutFeedback,
-  Animated,
 } from 'react-native';
 import { Colors, Typography, Spacing, Radius } from '../styles/theme';
 

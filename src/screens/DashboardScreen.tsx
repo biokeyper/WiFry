@@ -1,15 +1,15 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   View,
   Text,
   Switch,
-  TextInput,
   TouchableOpacity,
   StyleSheet,
   ActivityIndicator,
   StatusBar,
   Animated,
   FlatList,
+  KeyboardAvoidingView,
   RefreshControl,
   Platform,
   AppState,
@@ -25,7 +25,10 @@ import {
 import { AppStore } from '../store/appStore';
 import { Colors, Typography, Spacing, Radius } from '../styles/theme';
 import AppListItem from '../components/AppListItem';
+import { AppPickerToolbar } from '../components/AppPickerToolbar';
+import { useAppPicker } from '../components/useAppPicker';
 import { useAlert } from '../components/AlertProvider';
+import { deselectAll, selectAll } from '../utils/appSelection';
 
 /** A missing permission / setting that would stop the Sentinel alarm from reaching the user. */
 interface SentinelIssue {
@@ -35,7 +38,12 @@ interface SentinelIssue {
   fix: (() => Promise<boolean>) | null;
 }
 
-export const DashboardScreen: React.FC = () => {
+interface Props {
+  /** False while another tab is showing (screens stay mounted). */
+  isActive: boolean;
+}
+
+export const DashboardScreen: React.FC<Props> = ({ isActive }) => {
   const insets = useSafeAreaInsets();
   const { showAlert } = useAlert();
 
@@ -43,7 +51,7 @@ export const DashboardScreen: React.FC = () => {
   const [apps, setApps] = useState<InstalledApp[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [search, setSearch] = useState('');
+  const picker = useAppPicker(apps, isActive);
 
   // Firewall state
   const [blockedPackages, setBlockedPackages] = useState<Set<string>>(
@@ -291,7 +299,7 @@ export const DashboardScreen: React.FC = () => {
   /**
    * Safe execution of VPN Firewall rule sync with pre-VPN explanation popup
    */
-  const executeFirewallSync = async (packagesToSync: Set<string>) => {
+  const executeFirewallSync = useCallback(async (packagesToSync: Set<string>) => {
     const list = Array.from(packagesToSync);
     AppStore.setBlockedPackages(list);
 
@@ -340,7 +348,7 @@ export const DashboardScreen: React.FC = () => {
       });
       setFirewallActive(false);
     }
-  };
+  }, [showAlert]);
 
   /** Toggle Master Firewall VPN Tunnel ON/OFF */
   const toggleMasterFirewall = async (enable: boolean) => {
@@ -372,7 +380,7 @@ export const DashboardScreen: React.FC = () => {
         return next;
       });
     },
-    [],
+    [executeFirewallSync],
   );
 
   const toggleSanctuary = async (enable: boolean) => {
@@ -391,26 +399,79 @@ export const DashboardScreen: React.FC = () => {
     });
   };
 
-  const filteredApps = apps.filter(a =>
-    a.appName.toLowerCase().includes(search.toLowerCase()) ||
-    a.packageName.toLowerCase().includes(search.toLowerCase()),
-  );
+  /** Replace the blocklist in one go (Select all / All except / Clear). */
+  const applyBulk = (next: Set<string>) => {
+    // Game Sanctuary promises that every game is isolated — don't leave it on if that's no longer so.
+    if (sanctuaryActive && apps.some(a => a.isGame && !next.has(a.packageName))) {
+      setSanctuaryActive(false);
+      AppStore.setSanctuaryActive(false);
+    }
+    setBlockedPackages(next);
+    executeFirewallSync(next);
+  };
+
+  const confirmSelectAll = () => {
+    const targets = picker.visibleApps;
+    showAlert({
+      title: `Isolate ${targets.length} app${targets.length !== 1 ? 's' : ''}?`,
+      message:
+        'They will lose internet access right away, including any messaging and email apps in the list. To keep some online, use "All except…" instead.',
+      icon: '⛔',
+      confirmText: 'Isolate',
+      cancelText: 'Cancel',
+      onConfirm: () => applyBulk(selectAll(blockedPackages, targets)),
+    });
+  };
+
+  const confirmClear = () => {
+    const targets = picker.visibleApps.filter(a => blockedPackages.has(a.packageName));
+    showAlert({
+      title: `Put ${targets.length} app${targets.length !== 1 ? 's' : ''} back online?`,
+      message: 'They will be removed from your isolated apps.',
+      icon: '✅',
+      confirmText: 'Clear',
+      cancelText: 'Cancel',
+      onConfirm: () => applyBulk(deselectAll(blockedPackages, targets)),
+    });
+  };
+
+  const applyExcept = () => {
+    applyBulk(picker.previewExcept(blockedPackages));
+    picker.close();
+  };
 
   const gameCount = apps.filter(a => a.isGame).length;
 
   // ── FlatList helpers ────────────────────────────────────────────────────────
 
+  const { exceptions, toggleException } = picker;
   const renderApp = useCallback(({ item }: { item: InstalledApp }) => (
     <AppListItem
       app={item}
-      isBlocked={blockedPackages.has(item.packageName)}
-      onToggle={toggleApp}
+      isBlocked={exceptions ? !exceptions.has(item.packageName) : blockedPackages.has(item.packageName)}
+      onToggle={exceptions ? toggleException : toggleApp}
     />
-  ), [blockedPackages, toggleApp]);
+  ), [blockedPackages, toggleApp, exceptions, toggleException]);
+
+  const visibleBlockedCount = useMemo(
+    () => picker.visibleApps.filter(a => blockedPackages.has(a.packageName)).length,
+    [picker.visibleApps, blockedPackages],
+  );
 
   const keyExtractor = useCallback((item: InstalledApp) => item.packageName, []);
 
-  const ListHeader = (
+  const toolbar = (
+    <AppPickerToolbar
+      picker={picker}
+      totalCount={apps.length}
+      visibleBlockedCount={visibleBlockedCount}
+      onSelectAll={confirmSelectAll}
+      onClear={confirmClear}
+      onApplyExcept={applyExcept}
+    />
+  );
+
+  const alarmBanner = (
     <>
       {/* ── Ringing Alarm Banner (mirrors the lock-screen overlay while the app is open) ── */}
       {alarm.ringing && (
@@ -441,6 +502,13 @@ export const DashboardScreen: React.FC = () => {
           </View>
         </View>
       )}
+
+    </>
+  );
+
+  const ListHeader = (
+    <>
+      {alarmBanner}
 
       {/* ── Master Firewall Tunnel Switch ── */}
       <View style={[styles.card, styles.masterTunnelCard, firewallActive && styles.masterTunnelCardActive]}>
@@ -558,24 +626,18 @@ export const DashboardScreen: React.FC = () => {
         )}
       </View>
 
-      {/* ── Search Bar ── */}
-      <TextInput
-        style={styles.searchBar}
-        placeholder="Search apps…"
-        placeholderTextColor={Colors.textMuted}
-        value={search}
-        onChangeText={setSearch}
-        clearButtonMode="while-editing"
-        accessibilityLabel="Search apps"
-        accessibilityHint="Filter the app list below"
-      />
+      {toolbar}
     </>
   );
 
   return (
-    <View style={[styles.root, { paddingTop: Math.max(insets.top + 8, 44) }]}>
-      {/* Header */}
-      <View style={styles.header}>
+    // Edge-to-edge windows are not resized for the keyboard, so make room for it here.
+    <KeyboardAvoidingView
+      behavior="padding"
+      style={[styles.root, { paddingTop: Math.max(insets.top + 8, 44) }]}
+    >
+      {/* Header (hidden, not unmounted, so the pulse animation keeps running) */}
+      <View style={[styles.header, picker.isOpen && styles.hidden]}>
         <View>
           <Text style={styles.headerTitle}>WiFry</Text>
           <Text style={styles.headerSub}>Network Guardian</Text>
@@ -590,14 +652,16 @@ export const DashboardScreen: React.FC = () => {
         />
       </View>
 
+      {picker.isOpen && toolbar}
+
       {isLoading ? (
         <ActivityIndicator size="large" color={Colors.primary} style={styles.loader} />
       ) : (
         <FlatList
-          data={filteredApps}
+          {...picker.listProps}
           renderItem={renderApp}
           keyExtractor={keyExtractor}
-          ListHeaderComponent={ListHeader}
+          ListHeaderComponent={picker.isOpen ? alarmBanner : ListHeader}
           showsVerticalScrollIndicator={false}
           initialNumToRender={15}
           maxToRenderPerBatch={10}
@@ -616,7 +680,7 @@ export const DashboardScreen: React.FC = () => {
           contentContainerStyle={styles.listContent}
         />
       )}
-    </View>
+    </KeyboardAvoidingView>
   );
 };
 
@@ -777,16 +841,8 @@ const styles = StyleSheet.create({
     fontSize: Typography.fontSizes.xs,
     fontWeight: Typography.fontWeights.bold,
   },
-  searchBar: {
-    backgroundColor: Colors.bgInput,
-    color: Colors.textPrimary,
-    borderRadius: Radius.md,
-    paddingHorizontal: Spacing.lg,
-    paddingVertical: 12,
-    fontSize: Typography.fontSizes.base,
-    borderWidth: 1,
-    borderColor: Colors.border,
-    marginBottom: Spacing.sm,
+  hidden: {
+    display: 'none',
   },
   loader: {
     marginTop: 60,
