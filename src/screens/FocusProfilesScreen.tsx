@@ -100,7 +100,7 @@ export const FocusProfilesScreen: React.FC = () => {
   const renderProfile = useCallback(({ item: profile }: { item: FocusProfile }) => (
     <View style={[styles.profileCard, !profile.enabled && styles.profileCardDisabled]}>
       <View style={styles.profileHeader}>
-        <View style={{ flex: 1 }}>
+        <View style={styles.flex}>
           <Text style={styles.profileName}>{profile.name || 'Unnamed Profile'}</Text>
           <Text style={styles.profileTime}>
             {formatTime(profile.startHour, profile.startMinute)} – {formatTime(profile.endHour, profile.endMinute)}
@@ -191,7 +191,7 @@ export const FocusProfilesScreen: React.FC = () => {
             </TouchableOpacity>
           </View>
         }
-        contentContainerStyle={{ paddingBottom: 100 }}
+        contentContainerStyle={styles.listContent}
       />
 
       {/* ── Edit Modal ── */}
@@ -294,7 +294,7 @@ const ProfileEditModal: React.FC<ModalProps> = ({ profile, visible, onSave, onCa
         accessibilityState={{ checked: selected }}
         accessibilityLabel={app.appName}
       >
-        <View style={{ flex: 1 }}>
+        <View style={modalStyles.flex}>
           <Text style={modalStyles.appNameText}>{app.appName}</Text>
           <Text style={modalStyles.appPkgText}>{app.packageName}</Text>
         </View>
@@ -437,12 +437,12 @@ const ProfileEditModal: React.FC<ModalProps> = ({ profile, visible, onSave, onCa
               {toolbar}
 
               {loadingApps && (
-                <ActivityIndicator size="small" color={Colors.primary} style={{ marginVertical: 20 }} />
+                <ActivityIndicator size="small" color={Colors.primary} style={modalStyles.loader} />
               )}
             </>
           )}
           ListEmptyComponent={loadingApps ? undefined : <Text style={modalStyles.emptyText}>No apps found</Text>}
-          contentContainerStyle={{ paddingHorizontal: Spacing.lg, paddingBottom: 120 }}
+          contentContainerStyle={modalStyles.listContent}
         />
 
         {/* Sticky Action Footer — hidden while picking apps to leave room for the results */}
@@ -475,6 +475,8 @@ const ProfileEditModal: React.FC<ModalProps> = ({ profile, visible, onSave, onCa
 };
 
 const styles = StyleSheet.create({
+  flex: { flex: 1 },
+  listContent: { paddingBottom: 100 },
   root: { flex: 1, backgroundColor: Colors.bg, paddingHorizontal: Spacing.lg },
   titleRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 },
   pageTitle: { color: Colors.textPrimary, fontSize: Typography.fontSizes['2xl'], fontWeight: Typography.fontWeights.extrabold },
@@ -504,6 +506,9 @@ const styles = StyleSheet.create({
 });
 
 const modalStyles = StyleSheet.create({
+  flex: { flex: 1 },
+  loader: { marginVertical: 20 },
+  listContent: { paddingHorizontal: Spacing.lg, paddingBottom: 120 },
   root: { flex: 1, backgroundColor: Colors.bg },
   header: {
     paddingHorizontal: Spacing.lg,

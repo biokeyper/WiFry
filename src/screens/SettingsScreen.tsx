@@ -254,7 +254,7 @@ export const SettingsScreen: React.FC = () => {
         {/* ── Alarm Reliability Checklist ── */}
         <Text style={styles.sectionLabel}>ALARM RELIABILITY</Text>
         <View style={styles.card}>
-          <Text style={[styles.rowDesc, { marginBottom: 6 }]}>
+          <Text style={[styles.rowDesc, styles.reliabilityIntro]}>
             For the Sentinel alarm to take over the lock screen and show DISMISS / SNOOZE while WiFry is in the background, Android needs all of these:
           </Text>
           <PermRow
@@ -347,7 +347,7 @@ export const SettingsScreen: React.FC = () => {
             Xiaomi (MIUI), Oppo (ColorOS), Samsung (One UI), and Vivo (FunTouch) disable third-party services from starting after reboot by default. WiFry won't restore automatically after a restart unless you whitelist it in your phone's auto-start manager.
           </Text>
           <TouchableOpacity
-            style={[styles.actionBtn, { marginTop: 12 }]}
+            style={[styles.actionBtn, styles.autoStartBtn]}
             onPress={openOemAutoStartSettings}
             accessibilityRole="button"
             accessibilityLabel="Open app settings for auto-start whitelist"
@@ -361,7 +361,7 @@ export const SettingsScreen: React.FC = () => {
         <View style={styles.card}>
           <Text style={styles.rowTitle}>WiFry v{APP_VERSION}</Text>
           <Text style={styles.rowDesc}>Zero-server on-device network guardian.</Text>
-          <Text style={[styles.rowDesc, { marginTop: 8 }]}>
+          <Text style={[styles.rowDesc, styles.aboutDetails]}>
             All firewall operations are 100% on-device. No traffic is routed to external servers. No analytics. No account required.
           </Text>
 
@@ -424,13 +424,25 @@ export const SettingsScreen: React.FC = () => {
           ))}
         </View>
 
-        <View style={{ height: 120 }} />
+        <View style={styles.bottomSpacer} />
       </ScrollView>
     </View>
   );
 };
 
 const styles = StyleSheet.create({
+  reliabilityIntro: {
+    marginBottom: 6,
+  },
+  autoStartBtn: {
+    marginTop: 12,
+  },
+  aboutDetails: {
+    marginTop: 8,
+  },
+  bottomSpacer: {
+    height: 120,
+  },
   root: {
     flex: 1,
     backgroundColor: Colors.bg,

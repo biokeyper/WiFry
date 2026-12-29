@@ -513,7 +513,7 @@ export const DashboardScreen: React.FC<Props> = ({ isActive }) => {
       {/* ── Master Firewall Tunnel Switch ── */}
       <View style={[styles.card, styles.masterTunnelCard, firewallActive && styles.masterTunnelCardActive]}>
         <View style={styles.cardTitleRow}>
-          <View style={{ flex: 1 }}>
+          <View style={styles.flex}>
             <View style={styles.tunnelStatusRow}>
               <Text style={styles.masterTunnelTitle}>🛡️ Firewall Tunnel</Text>
               <View style={[styles.statusBadge, firewallActive ? styles.statusBadgeActive : styles.statusBadgeInactive]}>
@@ -685,6 +685,9 @@ export const DashboardScreen: React.FC<Props> = ({ isActive }) => {
 };
 
 const styles = StyleSheet.create({
+  flex: {
+    flex: 1,
+  },
   root: {
     flex: 1,
     backgroundColor: Colors.bg,
